@@ -56,6 +56,52 @@ impl fmt::Display for Language {
     }
 }
 
+/// Report delivery mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryMode {
+    /// Full HTML by email only. Kodo is not used.
+    #[default]
+    Full,
+    /// Upload full HTML to Kodo; email a compact preview with a link.
+    Link,
+    /// Upload full HTML to Kodo and also email the full HTML.
+    Both,
+}
+
+impl DeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeliveryMode::Full => "full",
+            DeliveryMode::Link => "link",
+            DeliveryMode::Both => "both",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (DeliveryMode::Full, Language::En) => "full HTML email",
+            (DeliveryMode::Full, Language::Zh) => "完整 HTML 邮件",
+            (DeliveryMode::Link, Language::En) => "preview + Kodo link",
+            (DeliveryMode::Link, Language::Zh) => "预览 + Kodo 链接",
+            (DeliveryMode::Both, Language::En) => "full HTML + Kodo upload",
+            (DeliveryMode::Both, Language::Zh) => "完整 HTML + Kodo 上传",
+        }
+    }
+
+    pub fn uses_kodo(self) -> bool {
+        !matches!(self, DeliveryMode::Full)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeliveryConfig {
+    /// `None` keeps compatibility with older configs that only had
+    /// `kodo.enabled` and `email.link_only_with_kodo`.
+    pub mode: Option<DeliveryMode>,
+}
+
 /// SMTP connection security.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +132,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub collect: CollectConfig,
     pub network: NetworkConfig,
+    pub delivery: DeliveryConfig,
     pub email: EmailConfig,
     pub kodo: KodoConfig,
     pub alerts: AlertsConfig,
@@ -101,6 +148,7 @@ impl Default for Config {
             storage: StorageConfig::default(),
             collect: CollectConfig::default(),
             network: NetworkConfig::default(),
+            delivery: DeliveryConfig::default(),
             email: EmailConfig::default(),
             kodo: KodoConfig::default(),
             alerts: AlertsConfig::default(),
@@ -333,7 +381,9 @@ pub struct EmailConfig {
     pub recipients: Vec<String>,
     pub subject_prefix: String,
     pub timeout_secs: u64,
+    /// Legacy switch used only when `[delivery] mode` is absent.
     pub link_only_with_kodo: bool,
+    /// In link mode, fall back to full HTML when the upload fails.
     pub fallback_to_full_email: bool,
 }
 
@@ -360,6 +410,7 @@ impl Default for EmailConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KodoConfig {
+    /// Legacy switch used only when `[delivery] mode` is absent.
     pub enabled: bool,
     pub access_key: String,
     pub secret_key: String,
@@ -547,6 +598,23 @@ impl Config {
         }
     }
 
+    /// Effective report delivery mode.
+    ///
+    /// New configs set `[delivery] mode` explicitly. Older configs without
+    /// that key keep their previous behavior via `kodo.enabled` and
+    /// `email.link_only_with_kodo`.
+    pub fn delivery_mode(&self) -> DeliveryMode {
+        self.delivery.mode.unwrap_or(if self.kodo.enabled {
+            if self.email.link_only_with_kodo {
+                DeliveryMode::Link
+            } else {
+                DeliveryMode::Both
+            }
+        } else {
+            DeliveryMode::Full
+        })
+    }
+
     pub fn display_hostname(&self) -> String {
         let configured = self.general.hostname.trim();
         if !configured.is_empty() {
@@ -725,13 +793,13 @@ impl Config {
                 bail!("email.timeout_secs must be between 5 and 300");
             }
         }
-        if self.kodo.enabled {
+        if self.delivery_mode().uses_kodo() {
             if self.kodo.access_key.trim().is_empty()
                 || self.kodo.secret_key.trim().is_empty()
                 || self.kodo.bucket.trim().is_empty()
                 || self.kodo.domain.trim().is_empty()
             {
-                bail!("kodo.access_key, secret_key, bucket and domain are required when kodo.enabled = true");
+                bail!("kodo.access_key, secret_key, bucket and domain are required when delivery.mode is link or both");
             }
             if !self.kodo.domain.starts_with("http://") && !self.kodo.domain.starts_with("https://")
             {
@@ -802,7 +870,7 @@ impl Config {
     /// A safe one-line summary for logs. Never includes credentials.
     pub fn safe_summary(&self) -> String {
         format!(
-            "host={} tz={} data_dir={} interval={}s retention={}d quota={}MB email={} kodo={}",
+            "host={} tz={} data_dir={} interval={}s retention={}d quota={}MB email={} delivery={} kodo={}",
             self.display_hostname(),
             self.general.timezone,
             self.general.data_dir.display(),
@@ -810,7 +878,8 @@ impl Config {
             self.storage.retention_days,
             self.storage.max_size_mb,
             if self.email.enabled { "on" } else { "off" },
-            if self.kodo.enabled { "on" } else { "off" },
+            self.delivery_mode().as_str(),
+            if self.delivery_mode().uses_kodo() { "on" } else { "off" },
         )
     }
 }
@@ -1036,6 +1105,8 @@ mod tests {
         let zh = Config::from_toml(TEMPLATE_ZH).expect("zh template");
         assert!(en.general.language.is_none());
         assert!(zh.general.language.is_none());
+        assert_eq!(en.delivery.mode, Some(DeliveryMode::Full));
+        assert_eq!(zh.delivery.mode, Some(DeliveryMode::Full));
         assert!(TEMPLATE_EN.contains("Configuration file"));
         assert!(TEMPLATE_ZH.contains("配置文件"));
         assert!(!en.email.enabled);
@@ -1088,6 +1159,42 @@ mod tests {
         cfg.general.language = Some(Language::Zh);
         assert_eq!(cfg.language(), Language::Zh);
         assert_eq!(cfg.language_source(), "config");
+    }
+
+    #[test]
+    fn delivery_mode_defaults_and_legacy_mapping() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Full);
+
+        cfg.kodo.enabled = true;
+        cfg.email.link_only_with_kodo = true;
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Link);
+
+        cfg.email.link_only_with_kodo = false;
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Both);
+
+        cfg.delivery.mode = Some(DeliveryMode::Full);
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Full);
+    }
+
+    #[test]
+    fn delivery_mode_requires_kodo_fields_for_link_and_both() {
+        let mut cfg = Config::default();
+        cfg.delivery.mode = Some(DeliveryMode::Link);
+        assert!(cfg.validate().is_err());
+
+        cfg.kodo.access_key = "AK".into();
+        cfg.kodo.secret_key = "SK".into();
+        cfg.kodo.bucket = "bucket".into();
+        cfg.kodo.domain = "https://cdn.example.com".into();
+        assert!(cfg.validate().is_ok());
+
+        cfg.delivery.mode = Some(DeliveryMode::Both);
+        assert!(cfg.validate().is_ok());
+
+        cfg.delivery.mode = Some(DeliveryMode::Full);
+        cfg.kodo.access_key.clear();
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

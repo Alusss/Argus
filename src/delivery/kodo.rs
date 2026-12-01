@@ -90,8 +90,8 @@ fn multipart_body(boundary: &str, token: &str, key: &str, filename: &str, data: 
 
 /// Upload an HTML report and return its public URL.
 pub fn upload(cfg: &Config, key: &str, html: &[u8], version: i64) -> Result<String> {
-    if !cfg.kodo.enabled {
-        bail!("Kodo upload is disabled in the configuration");
+    if !cfg.delivery_mode().uses_kodo() {
+        bail!("Kodo upload is not enabled by the current delivery mode");
     }
     let host = cfg.kodo.upload_host.trim();
     if host.is_empty() {
@@ -141,14 +141,14 @@ pub fn upload(cfg: &Config, key: &str, html: &[u8], version: i64) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Language;
+    use crate::config::{DeliveryMode, Language};
     use crate::report::aggregate::Timeline;
     use crate::report::{Period, ReportKind};
     use chrono::NaiveDate;
 
     fn cfg() -> Config {
         let mut cfg = Config::default();
-        cfg.kodo.enabled = true;
+        cfg.delivery.mode = Some(DeliveryMode::Link);
         cfg.kodo.access_key = "AK".into();
         cfg.kodo.secret_key = "SK".into();
         cfg.kodo.bucket = "bucket".into();

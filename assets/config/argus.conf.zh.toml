@@ -143,6 +143,14 @@ private_downlink_mbps = 0
 public_interfaces = []
 private_interfaces = []
 
+[delivery]
+# 报告投递模式：
+# full = 仅邮件发送完整 HTML（默认，不依赖 Kodo）
+# link = 上传完整 HTML 到 Kodo，邮件发送摘要预览 + 查看链接
+# both = 上传完整 HTML 到 Kodo，同时邮件发送完整 HTML
+# 建议：默认 full；配置 Kodo 后建议 link。
+mode = "full"
+
 [email]
 # 是否启用邮件发送。关闭时报告仍会生成并保存在本地。
 # 建议：完成下方 SMTP 配置后设为 true。
@@ -190,18 +198,17 @@ subject_prefix = "[Argus]"
 # 建议：30。范围：5-300。
 timeout_secs = 30
 
-# 启用七牛云 Kodo 后，发送包含报告链接的简短邮件，而不是完整 HTML 报告。
-# 建议：true，节省收件人带宽与邮箱容量。
-link_only_with_kodo = true
+# 旧配置兼容项：仅在未配置 [delivery] mode 时生效。
+# 新配置请使用 [delivery] mode。
+# link_only_with_kodo = true
 
-# Kodo 上传失败时，回退为发送完整 HTML 报告邮件。
+# link 模式下 Kodo 上传失败时，回退为发送完整 HTML 报告邮件。
 # 建议：true，保证报告不丢失。
 fallback_to_full_email = true
 
 [kodo]
-# 将 HTML 报告上传到七牛云 Kodo，并通过邮件发送查看链接。
-# 建议：需要长期归档或邮件体积受限时设为 true。
-enabled = false
+# 七牛云 Kodo 凭证。仅在 [delivery] mode = "link" 或 "both" 时使用。
+# 旧配置仍支持 kodo.enabled；新配置请使用 [delivery] mode。
 
 # 七牛云 API 凭证。
 # 建议：在七牛控制台的密钥管理中创建，勿提交到代码仓库。

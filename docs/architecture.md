@@ -87,9 +87,12 @@ them.
 6. `html` renders a self-contained document. Email attachments use CID images;
    the hosted copy embeds data URIs.
 7. The report is stored under `reports/<kind>/<key>.html`.
-8. If Kodo is enabled the HTML is uploaded and, depending on
-   `email.link_only_with_kodo`, the email contains either a link or the full
-   report. Failed uploads fall back to full email when configured.
+8. The delivery mode decides what happens next:
+   - `full`: email the full HTML, no upload.
+   - `link`: upload the HTML to Kodo, then email a compact preview + link.
+   - `both`: upload the HTML to Kodo and email the full HTML.
+   A failed upload in `link` mode falls back to the full email when
+   `email.fallback_to_full_email = true`.
 9. Delivery success is recorded in `state.json`. Failures retry with exponential
    backoff capped at one hour; periods with no samples are marked `empty` and
    are not retried.

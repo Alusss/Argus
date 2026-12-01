@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 
-use crate::config::Config;
+use crate::config::{Config, DeliveryMode};
 use crate::delivery::{email, kodo, prepare_email};
 use crate::report::aggregate;
 use crate::report::charts;
@@ -146,7 +146,8 @@ pub fn generate_report(
     let path = store.save_report(kind.config_name(), &period.key, &web_html)?;
 
     let mut hosted_url = None;
-    if cfg.kodo.enabled {
+    let mode = cfg.delivery_mode();
+    if mode.uses_kodo() {
         let key = kodo::object_key(cfg, &data);
         let version = now.timestamp();
         match kodo::upload(cfg, &key, web_html.as_bytes(), version) {
@@ -155,10 +156,11 @@ pub fn generate_report(
                 tracing::warn!(
                     kind = kind.config_name(),
                     period = %period.key,
+                    mode = mode.as_str(),
                     error = %err,
                     "Kodo upload failed"
                 );
-                if !cfg.email.fallback_to_full_email {
+                if mode == DeliveryMode::Link && !cfg.email.fallback_to_full_email {
                     return Err(err.context("Kodo upload failed and email fallback is disabled"));
                 }
             }

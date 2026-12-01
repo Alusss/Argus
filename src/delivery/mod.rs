@@ -3,13 +3,13 @@
 pub mod email;
 pub mod kodo;
 
-use crate::config::Config;
+use crate::config::{Config, DeliveryMode};
 use crate::report::aggregate::ReportData;
 use crate::report::charts::Chart;
 use crate::report::html::{cid_for, render, render_link, render_text, Embed};
 
-/// Build email content for a report. When Kodo is enabled and the upload
-/// succeeded, the default is a short link-only email.
+/// Build email content for a report. Link mode uses a compact preview when the
+/// upload succeeded; every other case sends the full HTML.
 pub struct PreparedEmail {
     pub subject: String,
     pub html: String,
@@ -41,8 +41,8 @@ pub fn prepare_email(
         )
     };
     let text = render_text(data, cfg);
-    if let Some(url) = hosted_url {
-        if cfg.email.link_only_with_kodo {
+    if cfg.delivery_mode() == DeliveryMode::Link {
+        if let Some(url) = hosted_url {
             return PreparedEmail {
                 subject,
                 html: render_link(data, url, cfg),
@@ -123,8 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn link_only_email_has_no_images() {
-        let cfg = Config::default();
+    fn link_mode_uses_preview_without_images() {
+        let mut cfg = Config::default();
+        cfg.delivery.mode = Some(DeliveryMode::Link);
         let prepared = prepare_email(&cfg, &data(), &[], Some("https://example.com/r.html"));
         assert!(prepared.html.contains("https://example.com/r.html"));
         assert!(prepared.images.is_empty());
@@ -132,17 +133,39 @@ mod tests {
     }
 
     #[test]
-    fn full_email_embeds_images() {
+    fn link_mode_without_url_falls_back_to_full_email() {
         let mut cfg = Config::default();
-        cfg.email.link_only_with_kodo = false;
+        cfg.delivery.mode = Some(DeliveryMode::Link);
         let chart = Chart {
             key: "cpu",
             title: "CPU".into(),
             png: vec![1, 2, 3],
         };
-        let prepared = prepare_email(&cfg, &data(), &[chart], Some("https://example.com"));
+        let prepared = prepare_email(&cfg, &data(), &[chart], None);
         assert!(prepared.html.contains("cid:argus-cpu"));
         assert_eq!(prepared.images.len(), 1);
-        assert_eq!(prepared.images[0].cid, "argus-cpu");
+    }
+
+    #[test]
+    fn both_mode_uploads_but_sends_full_email() {
+        let mut cfg = Config::default();
+        cfg.delivery.mode = Some(DeliveryMode::Both);
+        let chart = Chart {
+            key: "cpu",
+            title: "CPU".into(),
+            png: vec![1, 2, 3],
+        };
+        let prepared = prepare_email(&cfg, &data(), &[chart], Some("https://example.com/r.html"));
+        assert!(prepared.html.contains("cid:argus-cpu"));
+        assert!(!prepared.html.contains("https://example.com/r.html"));
+        assert_eq!(prepared.images.len(), 1);
+    }
+
+    #[test]
+    fn full_mode_never_uses_a_link() {
+        let cfg = Config::default();
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Full);
+        let prepared = prepare_email(&cfg, &data(), &[], Some("https://example.com/r.html"));
+        assert!(!prepared.html.contains("https://example.com/r.html"));
     }
 }

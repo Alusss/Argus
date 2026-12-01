@@ -414,7 +414,8 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             "summary_days": summary_days.len(),
             "last_sample": last_sample.as_ref().map(|s| format_ts(s.ts, &tz)),
             "email_enabled": cfg.email.enabled,
-            "kodo_enabled": cfg.kodo.enabled,
+            "delivery_mode": cfg.delivery_mode().as_str(),
+            "kodo_enabled": cfg.delivery_mode().uses_kodo(),
             "installed_at": state.installed_at.map(|ts| format_ts(ts, &tz)),
             "schedules": schedules_json,
             "sent": sent,
@@ -491,9 +492,10 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             "disabled".to_string()
         }
     );
+    println!("Delivery:   {}", cfg.delivery_mode().label(cfg.language()));
     println!(
         "Kodo:       {}",
-        if cfg.kodo.enabled {
+        if cfg.delivery_mode().uses_kodo() {
             format!("enabled ({})", cfg.kodo.bucket)
         } else {
             "disabled".to_string()

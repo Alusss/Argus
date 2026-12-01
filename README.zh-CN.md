@@ -155,7 +155,8 @@ systemctl status argus
 | `[storage]` | 基础采样间隔、分组采集粒度、保留天数、容量上限 |
 | `[collect]` | 可选采集器、挂载点与网卡排除 |
 | `[network]` | 公网/内网带宽上限与网卡覆盖 |
-| `[email]` | SMTP 凭据、发件人、收件人、仅链接模式 |
+| `[delivery]` | 投递模式：full、link 或 both |
+| `[email]` | SMTP 凭据、发件人、收件人、失败回退策略 |
 | `[kodo]` | 七牛云 Kodo 凭据、存储空间、域名、对象前缀 |
 | `[alerts]` | 警告与严重阈值 |
 | `[reports]` | 补发窗口与各报告计划 |
@@ -213,8 +214,10 @@ subject_prefix = "[Argus]"
 ### 七牛云 Kodo
 
 ```toml
+[delivery]
+mode = "link"          # full | link | both
+
 [kodo]
-enabled = true
 access_key = "..."
 secret_key = "..."
 bucket = "my-argus-reports"
@@ -223,9 +226,18 @@ upload_host = "https://upload.qiniup.com"
 key_prefix = "argus/reports/"
 ```
 
-启用 Kodo 且上传成功后，`email.link_only_with_kodo = true` 会发送一封带按钮链接的
-精简邮件。若上传失败，`email.fallback_to_full_email = true` 会改为发送完整报告。
-上传的 HTML 以 data URI 内嵌图表，完全自包含。
+三种投递模式：
+
+| 模式 | 行为 |
+|---|---|
+| `full` | 仅邮件发送完整 HTML，不上传 Kodo（默认）。 |
+| `link` | 完整 HTML 上传 Kodo，邮件发送摘要预览 + 查看链接。 |
+| `both` | 完整 HTML 上传 Kodo，同时邮件发送完整 HTML。 |
+
+`link` 模式下，`email.fallback_to_full_email = true` 会在上传失败时改为发送完整报告；
+`both` 模式即使上传失败也仍发送完整邮件。上传的 HTML 以 data URI 内嵌图表，完全自包含。
+旧配置中的 `kodo.enabled` 与 `email.link_only_with_kodo` 仍兼容，新配置请使用
+`[delivery] mode`。
 
 对象键是确定性的，例如：
 
@@ -340,7 +352,8 @@ argus test-email
 
 检查存储空间、Access Key、Secret Key 与域名。默认上传地址
 `https://upload.qiniup.com` 适用于大多数区域；如存储空间要求区域端点，请替换。
-首次上传前访问域名根路径返回 404 属于正常现象。
+401 `BadToken` 表示 AK/SK 不匹配或 bucket 不属于该账号；首次上传前访问域名根路径
+返回 404 属于正常现象。
 
 **报告有数据缺口**
 

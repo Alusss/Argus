@@ -160,7 +160,8 @@ The main sections are:
 | `[storage]` | Base sampling interval, per-metric granularity, retention, quota |
 | `[collect]` | Optional collectors and mount/interface exclusions |
 | `[network]` | Public/private bandwidth caps and interface overrides |
-| `[email]` | SMTP credentials, sender, recipients, link-only mode |
+| `[delivery]` | Delivery mode: full, link, or both |
+| `[email]` | SMTP credentials, sender, recipients, fallback policy |
 | `[kodo]` | Qiniu Kodo credentials, bucket, domain, key prefix |
 | `[alerts]` | Warning and critical thresholds |
 | `[reports]` | Catch-up window and per-kind schedules |
@@ -220,8 +221,10 @@ subject_prefix = "[Argus]"
 ### Qiniu Kodo
 
 ```toml
+[delivery]
+mode = "link"          # full | link | both
+
 [kodo]
-enabled = true
 access_key = "..."
 secret_key = "..."
 bucket = "my-argus-reports"
@@ -230,10 +233,19 @@ upload_host = "https://upload.qiniup.com"
 key_prefix = "argus/reports/"
 ```
 
-When Kodo is enabled and the upload succeeds, `email.link_only_with_kodo = true`
-sends a compact email with a button linking to the hosted report. If the upload
-fails, `email.fallback_to_full_email = true` sends the full report instead.
-Uploaded HTML embeds charts as data URIs and is fully self-contained.
+Delivery modes:
+
+| Mode | Behavior |
+|---|---|
+| `full` | Full HTML email; no Kodo upload. Default. |
+| `link` | Upload full HTML to Kodo; email a compact preview + link. |
+| `both` | Upload full HTML to Kodo and email the full HTML. |
+
+In `link` mode, `email.fallback_to_full_email = true` sends the full report if
+the upload fails. In `both` mode the full email is still sent when the upload
+fails. Uploaded HTML embeds charts as data URIs and is fully self-contained.
+Older configs using `kodo.enabled` and `email.link_only_with_kodo` keep working;
+new configs should use `[delivery] mode`.
 
 Object keys are deterministic, for example:
 
@@ -355,8 +367,9 @@ passwords when two-factor authentication is enabled. Check spam folders.
 
 Verify the bucket, access key, secret key and domain. The default upload host
 `https://upload.qiniup.com` works for most regions; use the regional endpoint if
-your bucket requires it. A 404 on the domain root is expected until the first
-object is uploaded.
+your bucket requires it. A 401 `BadToken` means the AK/SK pair or bucket
+ownership is wrong. A 404 on the domain root is expected until the first object
+is uploaded.
 
 **Reports contain gaps**
 

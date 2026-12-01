@@ -187,7 +187,7 @@ pub fn preflight(config_path: &Path) -> Result<()> {
     let cfg = Config::load(config_path)?;
     ensure_dirs(&cfg)?;
     let _lock = acquire_lock(&cfg)?;
-    if !cfg.email.enabled && !cfg.kodo.enabled {
+    if !cfg.email.enabled && !cfg.delivery_mode().uses_kodo() {
         bail!("neither email nor Kodo is enabled; reports will only be stored locally");
     }
     Ok(())

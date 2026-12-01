@@ -381,7 +381,6 @@ fn configure_email(p: &Prompter, path: &Path, cfg: &mut Config) -> Result<()> {
     set_string(path, "email.from_name", &from_name)?;
     set(path, "email.recipients", &toml_array(&recipients))?;
     set_string(path, "email.subject_prefix", &subject_prefix)?;
-    set(path, "email.link_only_with_kodo", "true")?;
     set(path, "email.enabled", "true")?;
 
     *cfg = Config::load(path)?;
@@ -463,7 +462,7 @@ fn configure_kodo(p: &Prompter, path: &Path, cfg: &mut Config) -> Result<()> {
     set_string(path, "kodo.domain", &domain)?;
     set_string(path, "kodo.upload_host", &upload_host)?;
     set_string(path, "kodo.key_prefix", &key_prefix)?;
-    set(path, "kodo.enabled", "true")?;
+    set_string(path, "delivery.mode", "link")?;
     *cfg = Config::load(path)?;
     println!(
         "{}",
@@ -719,8 +718,13 @@ pub fn run(
     );
     println!(
         "  {}: {}",
+        tr(language, "Delivery", "投递模式"),
+        cfg.delivery_mode().label(language)
+    );
+    println!(
+        "  {}: {}",
         tr(language, "Kodo", "七牛 Kodo"),
-        if cfg.kodo.enabled {
+        if cfg.delivery_mode().uses_kodo() {
             tr(language, "enabled", "已启用")
         } else {
             tr(language, "disabled", "未启用")
@@ -790,8 +794,13 @@ pub fn check(config_path: &Path) -> Result<bool> {
         }
     );
     println!(
+        "Delivery: {} ({})",
+        cfg.delivery_mode().as_str(),
+        cfg.delivery_mode().label(cfg.language())
+    );
+    println!(
         "Kodo: {}",
-        if cfg.kodo.enabled {
+        if cfg.delivery_mode().uses_kodo() {
             "enabled"
         } else {
             "disabled"
@@ -828,7 +837,8 @@ pub fn check(config_path: &Path) -> Result<bool> {
             }
         }
     }
-    if cfg.kodo.enabled {
+    println!("[ OK ] delivery mode {}", cfg.delivery_mode().as_str());
+    if cfg.delivery_mode().uses_kodo() {
         println!(
             "[ OK ] Kodo bucket {} at {}",
             cfg.kodo.bucket, cfg.kodo.domain

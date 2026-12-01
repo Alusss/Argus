@@ -152,6 +152,14 @@ private_downlink_mbps = 0
 public_interfaces = []
 private_interfaces = []
 
+[delivery]
+# Report delivery mode:
+# full = full HTML by email only (default; no Kodo required)
+# link = upload full HTML to Kodo and email a compact preview + link
+# both = upload full HTML to Kodo and also email the full HTML
+# Suggested: full by default; link after configuring Kodo.
+mode = "full"
+
 [email]
 # Enable email delivery. When disabled, reports are still generated and kept
 # locally.
@@ -201,19 +209,18 @@ subject_prefix = "[Argus]"
 # Suggested: 30. Range: 5-300.
 timeout_secs = 30
 
-# When Qiniu Kodo is enabled, send a short email with the report link instead
-# of the full HTML report.
-# Suggested: true; saves recipient bandwidth and mailbox space.
-link_only_with_kodo = true
+# Legacy compatibility: used only when [delivery] mode is absent.
+# New configs should use [delivery] mode instead.
+# link_only_with_kodo = true
 
-# Fall back to the full HTML email when the Kodo upload fails.
+# In link mode, fall back to the full HTML email when the upload fails.
 # Suggested: true so a report is never lost.
 fallback_to_full_email = true
 
 [kodo]
-# Upload HTML reports to Qiniu Kodo and email a viewing link.
-# Suggested: true when you need long-term archiving or hit mailbox size limits.
-enabled = false
+# Qiniu Kodo credentials. Used only when [delivery] mode is link or both.
+# Older configs may still use kodo.enabled; new configs should use
+# [delivery] mode instead.
 
 # Qiniu API credentials.
 # Suggested: create them in the Qiniu key manager; never commit them to git.

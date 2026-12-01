@@ -80,6 +80,15 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 公网/内网；`public_interfaces` 与 `private_interfaces` 可显式覆盖，同一网卡不能
 同时出现在两边。
 
+## `[delivery]`
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `mode` | `"full"` | `full` = 仅邮件完整 HTML；`link` = 上传 Kodo 并邮件发送预览 + 链接；`both` = 上传 Kodo 并邮件发送完整 HTML。 |
+
+`link` 与 `both` 需要 `[kodo]` 凭据、bucket 与域名。旧配置没有 `[delivery]` 时，
+仍按 `kodo.enabled` 与 `email.link_only_with_kodo` 推导。
+
 ## `[email]`
 
 | 配置项 | 默认值 | 说明 |
@@ -95,8 +104,7 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 | `recipients` | `[]` | 一个或多个收件人。 |
 | `subject_prefix` | `"[Argus]"` | 主题前缀。 |
 | `timeout_secs` | `30` | 5-300 秒。 |
-| `link_only_with_kodo` | `true` | Kodo 上传成功时只发链接。 |
-| `fallback_to_full_email` | `true` | 上传失败时回退完整报告。 |
+| `fallback_to_full_email` | `true` | `link` 模式下上传失败时发送完整 HTML。 |
 
 启用邮件时，`smtp_host`、`from` 与至少一个收件人为必填。
 
@@ -104,7 +112,6 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `enabled` | `false` | 是否上传到七牛云 Kodo。 |
 | `access_key` | `""` | 七牛 API 凭证。 |
 | `secret_key` | `""` | 七牛 API 凭证。 |
 | `bucket` | `""` | 存储空间名称。 |
@@ -112,6 +119,9 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 | `upload_host` | `"https://upload.qiniup.com"` | 特殊区域可替换。 |
 | `key_prefix` | `"argus/reports/"` | 对象键前缀。 |
 | `timeout_secs` | `30` | 5-300 秒。 |
+
+仅当 `[delivery] mode` 为 `link` 或 `both` 时使用 Kodo。旧配置的
+`kodo.enabled` 仍兼容。
 
 对象键格式：`<key_prefix><hostname>/<kind>/<period-key>.html`。
 

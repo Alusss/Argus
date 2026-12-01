@@ -104,6 +104,16 @@ An interface cannot be listed in both public and private overrides. On cloud VMs
 with a private IP plus an elastic public IP, list the interface explicitly under
 `public_interfaces`.
 
+## `[delivery]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `mode` | `"full"` | `full` = full HTML email only; `link` = upload to Kodo and email a preview + link; `both` = upload to Kodo and email full HTML. |
+
+`link` and `both` require `[kodo]` credentials, bucket and domain. Older configs
+without `[delivery]` keep their behavior via `kodo.enabled` and
+`email.link_only_with_kodo`.
+
 ## `[email]`
 
 | Key | Default | Notes |
@@ -119,8 +129,7 @@ with a private IP plus an elastic public IP, list the interface explicitly under
 | `recipients` | `[]` | One or more addresses. |
 | `subject_prefix` | `"[Argus]"` | Prefix for every subject. |
 | `timeout_secs` | `30` | 5-300 seconds. |
-| `link_only_with_kodo` | `true` | Send a link when the Kodo upload succeeds. |
-| `fallback_to_full_email` | `true` | Send the full report when upload fails. |
+| `fallback_to_full_email` | `true` | In `link` mode, send full HTML when upload fails. |
 
 When `enabled = true`, `smtp_host`, `from` and at least one recipient are
 required.
@@ -129,7 +138,6 @@ required.
 
 | Key | Default | Notes |
 |---|---|---|
-| `enabled` | `false` | Upload reports to Qiniu Kodo. |
 | `access_key` | `""` | Qiniu API credential. |
 | `secret_key` | `""` | Qiniu API credential. |
 | `bucket` | `""` | Bucket name. |
@@ -137,6 +145,9 @@ required.
 | `upload_host` | `"https://upload.qiniup.com"` | Regional endpoint if required. |
 | `key_prefix` | `"argus/reports/"` | Object key prefix. |
 | `timeout_secs` | `30` | 5-300 seconds. |
+
+Kodo is used only when `[delivery] mode` is `link` or `both`. The legacy
+`kodo.enabled` key is still accepted for older configs.
 
 Uploaded objects use `<key_prefix><hostname>/<kind>/<period-key>.html`.
 

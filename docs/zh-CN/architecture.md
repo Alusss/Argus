@@ -77,8 +77,11 @@ SIGTERM/SIGINT 会干净地停止两个线程。
    其他报告使用 960×320 的完整图表集。
 6. `html` 生成自包含文档。邮件使用 CID 内嵌图片；托管副本使用 data URI。
 7. 报告保存到 `reports/<kind>/<key>.html`。
-8. 启用 Kodo 时上传；根据 `email.link_only_with_kodo` 发送链接或完整报告。
-   上传失败且允许回退时发送完整报告。
+8. 投递模式决定后续行为：
+   - `full`：仅邮件发送完整 HTML，不上传；
+   - `link`：上传 HTML 到 Kodo，邮件发送摘要预览 + 链接；
+   - `both`：上传 HTML 到 Kodo，同时邮件发送完整 HTML。
+   `link` 模式下上传失败且 `email.fallback_to_full_email = true` 时，回退为完整邮件。
 9. 发送成功记录到 `state.json`。失败按指数退避重试，上限 1 小时；
    周期内没有样本则标记 `empty`，不重试。
 
