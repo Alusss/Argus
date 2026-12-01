@@ -247,8 +247,13 @@ impl Scheduler {
         let mut built = 0usize;
         for day in self.store.sample_days() {
             let has_summary = self.store.has_summary(day);
-            let rebuild = if day == today || day == yesterday {
+            let rebuild = if day == today {
                 force_recent || !has_summary
+            } else if day == yesterday {
+                // The last completed day feeds daily and longer reports.
+                // Always rebuild it at startup and at midnight so a shutdown
+                // before midnight cannot leave an incomplete summary in use.
+                true
             } else {
                 !has_summary
             };
@@ -460,6 +465,39 @@ mod tests {
         cfg.kodo.enabled = false;
         let store = Store::new(&cfg).unwrap();
         (dir, cfg, store)
+    }
+
+    #[test]
+    fn startup_rebuilds_yesterday_summary() {
+        let (_dir, cfg, store) = setup();
+        let tz = cfg.tz().unwrap();
+        let now = at(2026, 12, 1, 9, 0);
+        let yesterday = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let mut sample = Sample {
+            ts: local_datetime(
+                yesterday,
+                chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+                &tz,
+            )
+            .unwrap()
+            .timestamp(),
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        sample.cpu.usage_pct = 42.0;
+        sample.cpu.cores = 2;
+        sample.mem.total_bytes = 1000;
+        sample.mem.used_bytes = 500;
+        store.append_sample(&sample).unwrap();
+        store
+            .save_summary(&DailySummary::empty(&yesterday.to_string()))
+            .unwrap();
+
+        let mut scheduler = Scheduler::new(cfg, store);
+        scheduler.refresh_summaries(now, false).unwrap();
+        let summary = scheduler.store.load_summary(yesterday).unwrap().unwrap();
+        assert_eq!(summary.samples, 1);
+        assert!((summary.cpu.avg - 42.0).abs() < 0.01);
     }
 
     #[test]
