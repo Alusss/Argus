@@ -1,0 +1,361 @@
+# Argus
+
+**轻量级 Linux 服务器监控与定时 HTML 报告。**
+
+Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它从 `/proc` 和 `/sys`
+采集 CPU、内存、磁盘、网络与系统健康指标，保存紧凑的每日汇总，绘制图表，并通过
+邮件发送中英双语 HTML 报告。报告也可以上传到七牛云 Kodo，以链接形式发送。
+
+[English](README.md)
+
+## 为什么选择 Argus
+
+- **一个静态二进制文件。** 不需要数据库、Agent 或运行时依赖。
+- **资源占用低。** 直接解析 `/proc` 与 `/sys`，只有一个采集线程和一个调度线程。
+  10 秒采样间隔通常只占用几 MB 内存。
+- **报告易读。** 图表、表格、告警、分析与结论，支持中文和英文。
+- **七种报告周期。** 日报、周报、半月报、月报、季报、半年报、年报，均可独立开关。
+- **邮件优先。** 完整 HTML 邮件内嵌图表；可选上传七牛云 Kodo 后改为精简链接邮件。
+- **面向小服务器。** 适用于 Debian、Ubuntu、CentOS/RHEL、Rocky、AlmaLinux 等
+  使用 systemd 的发行版，支持 x86_64 与 aarch64。
+
+## 环境要求
+
+- Linux，提供 `/proc` 与 `/sys`（任何现代发行版）。
+- 使用随附的服务单元时需要 systemd。
+- 64 位 x86_64 或 aarch64。
+- 安装需要 root 权限。守护进程以 root 运行以便读取全部指标；systemd 单元已附加
+  安全加固。
+
+## 安装
+
+### 一键安装（全球）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/install.sh | sudo bash
+```
+
+### 一键安装（中国，ghproxy.net）
+
+```bash
+curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Alusss/Argus/main/install-cn.sh | sudo bash
+```
+
+安装程序会先询问语言，再询问是否现在配置邮件。如果跳过邮件，守护进程仍会运行，
+报告保存在 `/var/lib/argus/reports`；之后可在 `/etc/argus.conf` 的 `[email]` 段配置。
+
+非交互示例：
+
+```bash
+# 英文默认值，无提示
+curl -fsSL .../install.sh | sudo bash -s -- --lang en
+# 中文默认值，无提示
+curl -fsSL .../install.sh | sudo bash -s -- --lang zh
+# 固定版本
+curl -fsSL .../install.sh | sudo bash -s -- --version v0.1.0
+```
+
+### 手动安装
+
+从 [Releases](https://github.com/Alusss/Argus/releases) 下载对应架构的压缩包，然后：
+
+```bash
+tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
+cd argus-<version>-x86_64-unknown-linux-musl
+sudo install -m 0755 argus /usr/local/bin/argus
+sudo install -m 0644 argus.service /etc/systemd/system/argus.service
+sudo systemctl daemon-reload
+sudo argus setup
+sudo systemctl enable --now argus
+```
+
+### 从源码构建
+
+```bash
+git clone https://github.com/Alusss/Argus.git
+cd Argus
+cargo build --release
+sudo install -m 0755 target/release/argus /usr/local/bin/argus
+sudo install -m 0644 packaging/argus.service /etc/systemd/system/argus.service
+sudo systemctl daemon-reload
+sudo argus setup
+sudo systemctl enable --now argus
+```
+
+## 快速开始
+
+```bash
+argus setup                 # 交互式向导，写入 /etc/argus.conf
+argus check                 # 校验配置、目录与邮箱地址
+argus collect-once          # 打印一次实时采样
+argus summary --all         # 生成缺失的每日汇总
+argus report --kind daily --no-email
+argus test-email            # 发送测试邮件
+argus status                # 查看存储、计划与最近发送记录
+systemctl status argus
+```
+
+新安装的守护进程会等待第一个完整报告周期后再发送定时报告，避免收到大量空数据。
+如需立即生成，请使用 `argus report`。
+
+## 报告内容
+
+每份报告包含：
+
+- 顶部状态横幅与总体结论。
+- KPI 卡片：CPU、内存、磁盘峰值、公网流量、数据覆盖率。
+- 基于规则的分析与告警（CPU、内存、Swap、磁盘、负载、温度、带宽、覆盖率、
+  阈值持续时间）。
+- 纯 Rust `plotters` 绘制的 PNG 图表：CPU、内存、负载、温度、公网流量、
+  各挂载点磁盘使用率。
+- 表格：系统信息、CPU 细分、内存/Swap/负载、磁盘使用、磁盘吞吐、网络接口、
+  告警阈值。
+- 纯文本备选内容，兼容拒绝 HTML 的邮件客户端。
+
+| 报告 | 覆盖周期 | 默认 |
+|---|---|---|
+| 日报 | 前一天 | 启用，08:00 |
+| 周报 | 上一个 ISO 周 | 启用，08:00 |
+| 半月报 | 1–15 日或 16 日–月末 | 禁用 |
+| 月报 | 上一个自然月 | 启用，08:00 |
+| 季报 | 上一个季度 | 禁用 |
+| 半年报 | 上一个半年 | 禁用 |
+| 年报 | 上一个自然年 | 启用，08:00 |
+
+所有计划使用配置的时区。`reports.catch_up_hours` 控制服务重启后错过多久的报告仍可
+补发（默认 24 小时）。周期开始时间早于首次安装时间的报告会被跳过。
+
+## 配置
+
+全部选项位于一个 TOML 文件：`/etc/argus.conf`。安装后的文件按安装时选择的语言
+完整注释。仓库中的模板是完整参考：
+
+- [英文模板](assets/config/argus.conf.en.toml)
+- [中文模板](assets/config/argus.conf.zh.toml)
+
+主要配置段：
+
+| 配置段 | 用途 |
+|---|---|
+| `[general]` | 主机名、时区、报告语言、数据目录 |
+| `[logging]` | 日志路径、级别、轮转大小与备份数 |
+| `[storage]` | 采样间隔、保留天数、容量上限、汇总/报告保留 |
+| `[collect]` | 可选采集器、挂载点与网卡排除 |
+| `[network]` | 公网/内网带宽上限与网卡覆盖 |
+| `[email]` | SMTP 凭据、发件人、收件人、仅链接模式 |
+| `[kodo]` | 七牛云 Kodo 凭据、存储空间、域名、对象前缀 |
+| `[alerts]` | 警告与严重阈值 |
+| `[reports]` | 补发窗口与各报告计划 |
+
+校验并应用修改：
+
+```bash
+argus check
+sudo systemctl restart argus
+```
+
+### 邮件
+
+QQ 邮箱示例（请使用独立授权码，不要使用账号密码）：
+
+```toml
+[email]
+enabled = true
+smtp_host = "smtp.qq.com"
+smtp_port = 465
+smtp_security = "tls"
+smtp_username = "user@example.com"
+smtp_password = "your-app-password"
+from = "user@example.com"
+from_name = "Argus"
+recipients = ["ops@example.com", "oncall@example.com"]
+subject_prefix = "[Argus]"
+```
+
+`argus test-email` 会向所有配置的收件人发送一封测试邮件。
+`argus test-email --to someone@example.com` 可临时覆盖收件人。
+
+### 七牛云 Kodo
+
+```toml
+[kodo]
+enabled = true
+access_key = "..."
+secret_key = "..."
+bucket = "my-argus-reports"
+domain = "https://reports.example.com"
+upload_host = "https://upload.qiniup.com"
+key_prefix = "argus/reports/"
+```
+
+启用 Kodo 且上传成功后，`email.link_only_with_kodo = true` 会发送一封带按钮链接的
+精简邮件。若上传失败，`email.fallback_to_full_email = true` 会改为发送完整报告。
+上传的 HTML 以 data URI 内嵌图表，完全自包含。
+
+对象键是确定性的，例如：
+
+```
+argus/reports/web-01/daily/2026-11-30.html
+argus/reports/web-01/monthly/2026-11.html
+```
+
+### 存储与保留
+
+默认数据目录：`/var/lib/argus`。
+
+```
+/var/lib/argus/
+├── samples/      # 原始采样，每天一个 MessagePack 文件
+├── summaries/    # 每日 JSON 汇总（体积小，长期保留）
+├── reports/      # 生成的 HTML 报告
+├── logs/         # 轮转日志备份
+├── state.json    # 发送状态与首次安装时间
+└── argus.lock    # 单实例锁
+```
+
+默认值：
+
+- 原始采样：30 天 **或** 1 GB，先到先清理。
+- 每日汇总：5 年（周报/月报/年报依赖）。
+- 生成的 HTML 报告：90 天。
+- 日志：单文件 10 MB，保留 5 个备份。
+
+清理总是从最旧的数据开始。只有在每日汇总存在后才会删除对应原始采样，因此长期报告
+不会因原始数据过期而失效。设置 `storage.max_size_mb = 0` 可关闭容量上限。
+
+### 日志
+
+默认日志：`/var/log/argus.log`。格式：
+
+```
+2026-11-30T08:00:01.234+08:00  INFO argus::scheduler: report generated kind="daily" period="2026-11-29" ...
+```
+
+级别：`trace`、`debug`、`info`、`warn`、`error`。按大小轮转，备份位于
+`<data_dir>/logs`。
+
+### 公网与内网带宽
+
+网卡默认按地址作用域分类：全局单播视为公网，RFC1918/链路本地/回环视为内网。
+在云主机上，如果网卡只有内网地址而公网 IP 由服务商映射，请显式指定：
+
+```toml
+[network]
+public_interfaces = ["eth0"]
+private_interfaces = ["eth1"]
+```
+
+以 Mbit/s 设置上下行带宽上限后，即可计算利用率并触发带宽告警。流量总量由每秒速率
+积分得到，因此网卡计数重置和首次采样不会产生异常总量。
+
+## 命令行
+
+```
+argus run                     运行守护进程（systemd 使用）
+argus init [--lang en|zh]     写入新的带注释配置
+argus setup                   交互式向导
+argus check                   校验配置与环境
+argus collect-once [--json]   打印一次实时采样
+argus summary [--all]         生成每日汇总
+argus report --kind daily     立即生成报告
+argus test-email [--to ADDR]  发送测试邮件
+argus status [--json]         查看存储、计划与发送记录
+argus version                 打印版本
+```
+
+`report` 支持 `--date YYYY-MM-DD`（周期内任意一天）或 `--period KEY`
+（例如 `2026-11`、`2026-W48`、`2026-Q3`）。`--no-email` 只保存报告，不发送邮件。
+
+## 服务管理
+
+```bash
+systemctl status argus
+systemctl restart argus
+journalctl -u argus -n 100 --no-pager
+tail -f /var/log/argus.log
+```
+
+服务单元使用 `ProtectSystem=strict`，仅允许写入 `/var/lib/argus` 与 `/var/log`。
+如果修改 `general.data_dir` 或 `logging.file`，请同步修改
+`/etc/systemd/system/argus.service` 中的 `ReadWritePaths`。
+
+## 故障排查
+
+**服务启动后立即退出**
+
+```bash
+journalctl -u argus -n 50 --no-pager
+argus check
+```
+
+常见原因：另一个实例持有 `/var/lib/argus/argus.lock`、数据目录不可写、配置无效。
+
+**收不到邮件**
+
+```bash
+argus check
+argus test-email
+```
+
+检查 SMTP 主机、端口与加密方式。465 端口通常使用 `tls`，587 端口通常使用
+`starttls`。QQ 邮箱与 Gmail 开启两步验证后需要使用独立授权码。也请检查垃圾邮件箱。
+
+**Kodo 上传失败**
+
+检查存储空间、Access Key、Secret Key 与域名。默认上传地址
+`https://upload.qiniup.com` 适用于大多数区域；如存储空间要求区域端点，请替换。
+首次上传前访问域名根路径返回 404 属于正常现象。
+
+**报告有数据缺口**
+
+`argus status` 会显示采样与汇总覆盖情况。缺口通常意味着服务停止或主机离线。
+每日汇总会在可能时从原始采样自动重建。
+
+**缺少某项指标**
+
+部分指标依赖内核特性：PSI 需要 Linux 4.20+，温度需要 hwmon 传感器，conntrack
+需要 `nf_conntrack` 模块。缺失的指标会被省略，而不是记为 0。
+
+## 卸载
+
+```bash
+# 保留配置与数据
+curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/uninstall.sh | sudo bash
+
+# 删除全部内容
+curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/uninstall.sh | sudo bash -s -- --purge --yes
+```
+
+## 安全
+
+- 配置文件权限为 `0640`，其中包含 SMTP 与 Kodo 凭据，请确保仅 root 可读。
+- Argus 只向你配置的 SMTP 服务器与 Kodo 端点发送数据，没有遥测，也不依赖第三方服务。
+- systemd 单元启用 `NoNewPrivileges`、`ProtectSystem=strict`、`ProtectHome`、
+  `PrivateTmp`、`MemoryDenyWriteExecute` 与受限地址族。
+- 报告 HTML 在本地生成并转义，主机名与标签无法注入标记。
+
+## 开发
+
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+代码结构：
+
+```
+src/collector/   /proc 与 /sys 解析
+src/summary.rs   每日聚合
+src/report/      周期、聚合、图表、HTML、分析
+src/delivery/    SMTP 与七牛云 Kodo
+src/scheduler.rs 调度、重试、清理
+src/storage.rs   采样、汇总、报告、状态
+src/setup.rs     交互式向导
+src/cli.rs       命令行接口
+```
+
+## 许可证
+
+MIT，详见 [LICENSE](LICENSE)。
