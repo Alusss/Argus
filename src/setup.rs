@@ -15,6 +15,14 @@ fn tr(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
     }
 }
 
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
 struct Prompter {
     lang: Language,
     interactive: bool,
@@ -85,6 +93,52 @@ impl Prompter {
                 _ => println!(
                     "{}",
                     tr(self.lang, "Please answer yes or no.", "请输入是或否。")
+                ),
+            }
+        }
+    }
+
+    fn number(&self, label: &str, default: f64, min: f64, max: f64) -> Result<f64> {
+        if !self.interactive {
+            return Ok(default);
+        }
+        loop {
+            let value = self.defaulted(label, &format_number(default))?;
+            match value.trim().parse::<f64>() {
+                Ok(number) if number >= min && number <= max => return Ok(number),
+                _ => println!(
+                    "{}",
+                    match self.lang {
+                        Language::En => format!(
+                            "Enter a number between {} and {}.",
+                            format_number(min),
+                            format_number(max)
+                        ),
+                        Language::Zh => format!(
+                            "请输入 {} 到 {} 之间的数字。",
+                            format_number(min),
+                            format_number(max)
+                        ),
+                    }
+                ),
+            }
+        }
+    }
+
+    fn integer(&self, label: &str, default: u64, min: u64, max: u64) -> Result<u64> {
+        if !self.interactive {
+            return Ok(default);
+        }
+        loop {
+            let value = self.defaulted(label, &default.to_string())?;
+            match value.trim().parse::<u64>() {
+                Ok(number) if number >= min && number <= max => return Ok(number),
+                _ => println!(
+                    "{}",
+                    match self.lang {
+                        Language::En => format!("Enter a number between {min} and {max}."),
+                        Language::Zh => format!("请输入 {min} 到 {max} 之间的数字。"),
+                    }
                 ),
             }
         }
@@ -231,26 +285,38 @@ fn configure_email(p: &Prompter, path: &Path, cfg: &mut Config) -> Result<()> {
             &cfg.email.smtp_host
         },
     )?;
-    let port = p.defaulted(
+    let port = p.integer(
         tr(lang, "SMTP port", "SMTP 端口"),
-        &cfg.email.smtp_port.to_string(),
-    )?;
-    let port: u16 = port
-        .parse()
-        .with_context(|| format!("invalid SMTP port '{port}'"))?;
-    let security = p.defaulted(
-        tr(
-            lang,
-            "Security (tls/starttls/none)",
-            "加密方式（tls/starttls/none）",
-        ),
-        match cfg.email.smtp_security {
-            SmtpSecurity::Tls => "tls",
-            SmtpSecurity::Starttls => "starttls",
-            SmtpSecurity::None => "none",
-        },
-    )?;
-    let security = SmtpSecurity::parse(&security)?;
+        cfg.email.smtp_port as u64,
+        1,
+        65535,
+    )? as u16;
+    let security_default = match cfg.email.smtp_security {
+        SmtpSecurity::Tls => "tls",
+        SmtpSecurity::Starttls => "starttls",
+        SmtpSecurity::None => "none",
+    };
+    let security = loop {
+        let value = p.defaulted(
+            tr(
+                lang,
+                "Security (tls/starttls/none)",
+                "加密方式（tls/starttls/none）",
+            ),
+            security_default,
+        )?;
+        match SmtpSecurity::parse(&value) {
+            Ok(security) => break security,
+            Err(_) => println!(
+                "{}",
+                tr(
+                    lang,
+                    "Invalid security mode. Use tls, starttls or none.",
+                    "加密方式无效，请输入 tls、starttls 或 none。"
+                )
+            ),
+        }
+    };
 
     let username = p.defaulted(
         tr(lang, "SMTP username", "SMTP 用户名"),
@@ -519,10 +585,20 @@ pub fn run(
     } else {
         cfg.general.timezone.clone()
     };
-    let timezone = p.required(tr(language, "Timezone", "时区"), &timezone_default)?;
-    timezone
-        .parse::<Tz>()
-        .with_context(|| format!("invalid timezone '{timezone}'"))?;
+    let timezone = loop {
+        let value = p.required(tr(language, "Timezone", "时区"), &timezone_default)?;
+        if value.parse::<Tz>().is_ok() {
+            break value;
+        }
+        println!(
+            "{}",
+            tr(
+                language,
+                "Invalid timezone. Use an IANA name such as Asia/Shanghai.",
+                "时区无效，请使用 IANA 名称，例如 Asia/Shanghai。"
+            )
+        );
+    };
 
     println!();
     println!(
@@ -533,41 +609,53 @@ pub fn run(
             "带宽上限，单位 Mbps（0 表示不配置）"
         )
     );
-    let public_up = p.defaulted(
+    let public_up = p.number(
         tr(language, "Public uplink Mbps", "公网上行 Mbps"),
-        &cfg.network.public_uplink_mbps.to_string(),
+        cfg.network.public_uplink_mbps,
+        0.0,
+        1_000_000.0,
     )?;
-    let public_down = p.defaulted(
+    let public_down = p.number(
         tr(language, "Public downlink Mbps", "公网下行 Mbps"),
-        &cfg.network.public_downlink_mbps.to_string(),
+        cfg.network.public_downlink_mbps,
+        0.0,
+        1_000_000.0,
     )?;
-    let private_up = p.defaulted(
+    let private_up = p.number(
         tr(language, "Private uplink Mbps", "内网上行 Mbps"),
-        &cfg.network.private_uplink_mbps.to_string(),
+        cfg.network.private_uplink_mbps,
+        0.0,
+        1_000_000.0,
     )?;
-    let private_down = p.defaulted(
+    let private_down = p.number(
         tr(language, "Private downlink Mbps", "内网下行 Mbps"),
-        &cfg.network.private_downlink_mbps.to_string(),
+        cfg.network.private_downlink_mbps,
+        0.0,
+        1_000_000.0,
     )?;
 
     set_string(config_path, "general.hostname", &hostname)?;
     set_string(config_path, "general.timezone", &timezone)?;
     set_string(config_path, "general.language", language.code())?;
-    set(config_path, "network.public_uplink_mbps", public_up.trim())?;
+    set(
+        config_path,
+        "network.public_uplink_mbps",
+        &format_number(public_up),
+    )?;
     set(
         config_path,
         "network.public_downlink_mbps",
-        public_down.trim(),
+        &format_number(public_down),
     )?;
     set(
         config_path,
         "network.private_uplink_mbps",
-        private_up.trim(),
+        &format_number(private_up),
     )?;
     set(
         config_path,
         "network.private_downlink_mbps",
-        private_down.trim(),
+        &format_number(private_down),
     )?;
     cfg = Config::load(config_path)?;
 
@@ -780,5 +868,12 @@ mod tests {
             toml_array(&["a@b.com".into(), "c@d.com".into()]),
             "[\"a@b.com\", \"c@d.com\"]"
         );
+    }
+
+    #[test]
+    fn numbers_are_rendered_without_noise() {
+        assert_eq!(format_number(0.0), "0");
+        assert_eq!(format_number(8.0), "8");
+        assert_eq!(format_number(8.5), "8.5");
     }
 }
