@@ -53,8 +53,8 @@ cargo test --all-targets
    - 立即停止推送并评估影响范围；
    - 使用 `git filter-repo --replace-text` 清理全部历史（含 tag）；
    - 强制推送 `main` 与所有受影响 tag；
-   - 重建旧 Release 资产（归档内含 README）：删除并重建旧 tag 触发 Release，
-     确认归档内不再包含敏感内容；
+   - 删除过时的 tag 与 Release（保留当前版本即可）；如必须保留旧版本，
+     则删除并重建旧 tag 触发 Release，确认归档内不再包含敏感内容；
    - 通知用户轮换已暴露的凭据；GitHub 仍可能保留不可达对象，必要时联系支持清理；
    - 在清理完成前不得继续发布。
 4. 禁止为了“方便复现”把真实凭据写入 issue、PR、README、测试或提交信息。
