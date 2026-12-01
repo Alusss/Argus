@@ -78,7 +78,8 @@ sha256sum -c SHA256SUMS --ignore-missing
 # Release archives and SHA256SUMS are also cosign-signed (keyless). To verify
 # authenticity with cosign installed:
 #   cosign verify-blob <archive>.tar.gz --signature <archive>.tar.gz.sig \
-#     --certificate <archive>.tar.gz.pem --certificate-identity-regexp '.*' \
+#     --certificate <archive>.tar.gz.pem \
+#     --certificate-identity-regexp 'https://github.com/Alusss/Argus/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
 cd argus-<version>-x86_64-unknown-linux-musl

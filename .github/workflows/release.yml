@@ -97,6 +97,12 @@ jobs:
           set -euo pipefail
           for f in artifacts/*.tar.gz artifacts/SHA256SUMS; do
             cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
+            # cosign v3 may emit base64-encoded PEM; normalize to PEM so
+            # `cosign verify-blob --certificate` works out of the box.
+            if ! grep -q 'BEGIN CERTIFICATE' "$f.pem"; then
+              base64 -d "$f.pem" > "$f.pem.tmp"
+              mv "$f.pem.tmp" "$f.pem"
+            fi
           done
 
       - name: Create release

@@ -72,7 +72,8 @@ sha256sum -c SHA256SUMS --ignore-missing
 # Release 归档与 SHA256SUMS 另附 cosign 无密钥签名。如需验证来源真实性，
 # 安装 cosign 后可执行：
 #   cosign verify-blob <archive>.tar.gz --signature <archive>.tar.gz.sig \
-#     --certificate <archive>.tar.gz.pem --certificate-identity-regexp '.*' \
+#     --certificate <archive>.tar.gz.pem \
+#     --certificate-identity-regexp 'https://github.com/Alusss/Argus/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
 cd argus-<version>-x86_64-unknown-linux-musl
