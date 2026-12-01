@@ -3,6 +3,7 @@
 pub mod collector;
 pub mod config;
 pub mod logging;
+pub mod report;
 pub mod sample;
 pub mod storage;
 pub mod summary;
