@@ -365,7 +365,34 @@ impl Store {
 
         if cfg.storage.max_size_mb > 0 {
             let limit = cfg.storage.max_size_mb.saturating_mul(1024 * 1024);
-            let mut used = dir_size(&self.samples_dir) + dir_size(&self.summaries_dir);
+            // Reports dominate the data directory once hourly delivery is on.
+            let mut used = dir_size(&self.samples_dir)
+                + dir_size(&self.summaries_dir)
+                + dir_size(&self.reports_dir)
+                + dir_size(&self.root.join("logs"));
+            if used > limit {
+                let mut files = self.report_files();
+                files.sort_by_key(|(mtime, _, _)| *mtime);
+                for hourly_only in [true, false] {
+                    for (_, path, size) in &files {
+                        if used <= limit {
+                            break;
+                        }
+                        if hourly_only && !is_hourly_report(path) {
+                            continue;
+                        }
+                        if !path.exists() {
+                            continue;
+                        }
+                        if fs::remove_file(path).is_ok() {
+                            used = used.saturating_sub(*size);
+                            report.reports_deleted += 1;
+                            report.freed_bytes += *size;
+                            report.reasons.push("quota".into());
+                        }
+                    }
+                }
+            }
             while used > limit {
                 let oldest_sample = self
                     .sample_days()
@@ -379,6 +406,12 @@ impl Store {
                         report.samples_deleted += 1;
                         report.freed_bytes += size;
                         report.reasons.push("quota".into());
+                    } else {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "cannot delete sample while enforcing quota"
+                        );
+                        break;
                     }
                     continue;
                 }
@@ -391,6 +424,12 @@ impl Store {
                         report.summaries_deleted += 1;
                         report.freed_bytes += size;
                         report.reasons.push("quota".into());
+                    } else {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "cannot delete summary while enforcing quota"
+                        );
+                        break;
                     }
                     continue;
                 }
@@ -422,6 +461,17 @@ impl Store {
     fn cleanup_reports(&self, now: DateTime<Tz>, retention_days: u64) -> usize {
         let cutoff = now.timestamp() - (retention_days as i64 * 86_400);
         let mut removed = 0;
+        for (mtime, path, _) in self.report_files() {
+            if mtime < cutoff && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Existing HTML reports with their modification time and size.
+    fn report_files(&self) -> Vec<(i64, PathBuf, u64)> {
+        let mut files = Vec::new();
         let mut stack = vec![self.reports_dir.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -436,20 +486,27 @@ impl Store {
                 if !path.extension().map(|e| e == "html").unwrap_or(false) {
                     continue;
                 }
-                let mtime = entry
-                    .metadata()
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                let mtime = metadata
+                    .modified()
                     .ok()
-                    .and_then(|m| m.modified().ok())
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                if mtime < cutoff && fs::remove_file(&path).is_ok() {
-                    removed += 1;
-                }
+                files.push((mtime, path, metadata.len()));
             }
         }
-        removed
+        files
     }
+}
+
+fn is_hourly_report(path: &Path) -> bool {
+    path.parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name == "hourly")
+        .unwrap_or(false)
 }
 
 fn list_dated_files(dir: &Path, extension: &str) -> Vec<NaiveDate> {

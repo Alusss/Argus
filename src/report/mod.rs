@@ -9,7 +9,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{bail, Result};
-use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, TimeZone, Weekday};
+use chrono::{
+    DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, TimeZone, Timelike, Utc, Weekday,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +20,7 @@ use crate::config::{Language, ReportSchedule};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReportKind {
+    Hourly,
     Daily,
     Weekly,
     Semimonthly,
@@ -28,7 +31,8 @@ pub enum ReportKind {
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 7] = [
+    pub const ALL: [ReportKind; 8] = [
+        ReportKind::Hourly,
         ReportKind::Daily,
         ReportKind::Weekly,
         ReportKind::Semimonthly,
@@ -40,6 +44,7 @@ impl ReportKind {
 
     pub fn config_name(self) -> &'static str {
         match self {
+            ReportKind::Hourly => "hourly",
             ReportKind::Daily => "daily",
             ReportKind::Weekly => "weekly",
             ReportKind::Semimonthly => "semimonthly",
@@ -52,6 +57,8 @@ impl ReportKind {
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
+            (ReportKind::Hourly, Language::En) => "Hourly report",
+            (ReportKind::Hourly, Language::Zh) => "时报",
             (ReportKind::Daily, Language::En) => "Daily report",
             (ReportKind::Daily, Language::Zh) => "日报",
             (ReportKind::Weekly, Language::En) => "Weekly report",
@@ -74,8 +81,19 @@ impl ReportKind {
         let send = schedule.time().ok()?;
         let tz = now.timezone().to_owned();
         let today = now.date_naive();
+        if *self == ReportKind::Hourly {
+            let mut candidate = now
+                .with_minute(send.minute())?
+                .with_second(0)?
+                .with_nanosecond(0)?;
+            if candidate > now {
+                candidate -= Duration::hours(1);
+            }
+            return Some(candidate);
+        }
         let mut candidates: Vec<NaiveDate> = Vec::new();
         match self {
+            ReportKind::Hourly => unreachable!("hourly handled above"),
             ReportKind::Daily => {
                 candidates.push(today);
                 candidates.push(today - Duration::days(1));
@@ -143,6 +161,16 @@ impl ReportKind {
     /// The next scheduled delivery time strictly after `now`.
     pub fn next_due(&self, now: DateTime<Tz>, schedule: &ReportSchedule) -> Option<DateTime<Tz>> {
         let send = schedule.time().ok()?;
+        if *self == ReportKind::Hourly {
+            let mut candidate = now
+                .with_minute(send.minute())?
+                .with_second(0)?
+                .with_nanosecond(0)?;
+            if candidate <= now {
+                candidate += Duration::hours(1);
+            }
+            return Some(candidate);
+        }
         let tz = now.timezone().to_owned();
         let mut date = now.date_naive();
         for _ in 0..=370 {
@@ -157,8 +185,30 @@ impl ReportKind {
     }
 
     /// Build the reporting period that ends when a scheduled delivery fires.
-    pub fn period_for(&self, due: NaiveDate, lang: Language) -> Period {
+    pub fn period_for(&self, due: DateTime<Tz>, lang: Language) -> Period {
+        if *self == ReportKind::Hourly {
+            let end = due
+                .with_minute(0)
+                .and_then(|dt| dt.with_second(0))
+                .and_then(|dt| dt.with_nanosecond(0))
+                .unwrap_or(due);
+            let start = end - Duration::hours(1);
+            let key = start.format("%Y-%m-%dT%H").to_string();
+            let start_date = start.date_naive();
+            let label = hourly_label(start, end, lang);
+            let mut period = Period::new(
+                *self,
+                key,
+                start_date,
+                start_date + Duration::days(1),
+                label,
+            );
+            period.window = Some((start.timestamp(), end.timestamp()));
+            return period;
+        }
+        let due = due.date_naive();
         match self {
+            ReportKind::Hourly => unreachable!("hourly handled above"),
             ReportKind::Daily => {
                 let start = due - Duration::days(1);
                 let key = start.format("%Y-%m-%d").to_string();
@@ -285,8 +335,9 @@ impl ReportKind {
 
     /// All periods of this kind that have completed by `now`, newest first.
     /// Used by the CLI to resolve `--date`.
-    pub fn period_containing(&self, date: NaiveDate, lang: Language) -> Period {
+    pub fn period_containing(&self, date: NaiveDate, lang: Language, tz: &Tz) -> Period {
         let due = match self {
+            ReportKind::Hourly => date + Duration::days(1),
             ReportKind::Daily => date + Duration::days(1),
             ReportKind::Weekly => {
                 date + Duration::days(7 - date.weekday().num_days_from_monday() as i64)
@@ -315,7 +366,15 @@ impl ReportKind {
             }
             ReportKind::Annual => NaiveDate::from_ymd_opt(date.year() + 1, 1, 1).unwrap_or(date),
         };
+        let due = local_datetime(due, NaiveTime::MIN, tz)
+            .unwrap_or_else(|| due.and_time(NaiveTime::MIN).and_utc().with_timezone(tz));
         self.period_for(due, lang)
+    }
+
+    /// Build the period for one local clock hour.
+    pub fn period_at_hour(date: NaiveDate, hour: u32, tz: &Tz, lang: Language) -> Option<Period> {
+        let start = local_datetime(date, NaiveTime::from_hms_opt(hour, 0, 0)?, tz)?;
+        Some(ReportKind::Hourly.period_for(start + Duration::hours(1), lang))
     }
 }
 
@@ -330,6 +389,7 @@ impl FromStr for ReportKind {
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "hourly" | "hour" => Ok(ReportKind::Hourly),
             "daily" | "day" => Ok(ReportKind::Daily),
             "weekly" | "week" => Ok(ReportKind::Weekly),
             "semimonthly" | "half-month" | "halfmonth" => Ok(ReportKind::Semimonthly),
@@ -338,7 +398,7 @@ impl FromStr for ReportKind {
             "semiannual" | "half-year" | "halfyear" => Ok(ReportKind::Semiannual),
             "annual" | "yearly" | "year" => Ok(ReportKind::Annual),
             other => bail!(
-                "unknown report kind '{other}' (expected daily, weekly, semimonthly, monthly, quarterly, semiannual or annual)"
+                "unknown report kind '{other}' (expected hourly, daily, weekly, semimonthly, monthly, quarterly, semiannual or annual)"
             ),
         }
     }
@@ -352,6 +412,8 @@ pub struct Period {
     /// Exclusive end date.
     pub end: NaiveDate,
     pub label: String,
+    /// Exact local time window for sub-day reports. Only hourly reports use it.
+    pub window: Option<(i64, i64)>,
 }
 
 impl Period {
@@ -362,6 +424,22 @@ impl Period {
             start,
             end,
             label,
+            window: None,
+        }
+    }
+
+    /// Human-readable range, with clock times for hourly reports.
+    pub fn range_text(&self, tz: &Tz) -> String {
+        if let Some((start, end)) = self.window {
+            let format = |ts: i64| {
+                DateTime::<Utc>::from_timestamp(ts, 0)
+                    .map(|dt| dt.with_timezone(tz).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            };
+            format!("{} – {}", format(start), format(end))
+        } else {
+            let last = self.end - Duration::days(1);
+            format!("{} – {}", self.start, last)
         }
     }
 
@@ -387,6 +465,45 @@ fn quarter_start(date: NaiveDate) -> NaiveDate {
 
 fn quarter_number(date: NaiveDate) -> u32 {
     (date.month() - 1) / 3 + 1
+}
+
+fn hourly_label(start: DateTime<Tz>, end: DateTime<Tz>, lang: Language) -> String {
+    let same_day = start.date_naive() == end.date_naive();
+    match lang {
+        Language::En if same_day => format!(
+            "{} – {}",
+            start.format("%b %-d, %Y %H:%M"),
+            end.format("%H:%M")
+        ),
+        Language::En => format!(
+            "{} – {}",
+            start.format("%b %-d, %Y %H:%M"),
+            end.format("%b %-d, %Y %H:%M")
+        ),
+        Language::Zh if same_day => format!(
+            "{}年{}月{}日 {:02}:{:02}–{:02}:{:02}",
+            start.year(),
+            start.month(),
+            start.day(),
+            start.hour(),
+            start.minute(),
+            end.hour(),
+            end.minute()
+        ),
+        Language::Zh => format!(
+            "{}年{}月{}日 {:02}:{:02}–{}年{}月{}日 {:02}:{:02}",
+            start.year(),
+            start.month(),
+            start.day(),
+            start.hour(),
+            start.minute(),
+            end.year(),
+            end.month(),
+            end.day(),
+            end.hour(),
+            end.minute()
+        ),
+    }
 }
 
 fn month_name(month: u32) -> &'static str {
@@ -448,6 +565,60 @@ mod tests {
         }
     }
 
+    fn tz() -> Tz {
+        "Asia/Shanghai".parse().unwrap()
+    }
+
+    #[test]
+    fn hourly_due_and_period() {
+        let now = at(2026, 12, 1, 9, 3);
+        let schedule = ReportSchedule {
+            enabled: true,
+            send_time: "00:05".into(),
+        };
+        let due = ReportKind::Hourly.latest_due(now, &schedule).unwrap();
+        assert_eq!(due, at(2026, 12, 1, 8, 5));
+
+        let p = ReportKind::Hourly.period_for(due, Language::En);
+        assert_eq!(p.key, "2026-12-01T07");
+        assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(
+            p.window,
+            Some((
+                at(2026, 12, 1, 7, 0).timestamp(),
+                at(2026, 12, 1, 8, 0).timestamp()
+            ))
+        );
+        assert!(p.label.contains("07:00"));
+        assert!(p.label.contains("08:00"));
+        assert_eq!(p.range_text(&tz()), "2026-12-01 07:00 – 2026-12-01 08:00");
+    }
+
+    #[test]
+    fn hourly_period_crosses_midnight() {
+        let due = at(2026, 12, 1, 0, 0);
+        let p = ReportKind::Hourly.period_for(due, Language::Zh);
+        assert_eq!(p.key, "2026-11-30T23");
+        assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        assert_eq!(p.window.map(|(s, e)| e - s), Some(3600));
+        assert!(p.label.contains("23:00"));
+        assert!(p.label.contains("00:00"));
+    }
+
+    #[test]
+    fn period_at_hour_roundtrips() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let p = ReportKind::period_at_hour(date, 14, &tz(), Language::En).unwrap();
+        assert_eq!(p.key, "2026-12-01T14");
+        assert_eq!(
+            p.window,
+            Some((
+                at(2026, 12, 1, 14, 0).timestamp(),
+                at(2026, 12, 1, 15, 0).timestamp()
+            ))
+        );
+    }
+
     #[test]
     fn daily_due_and_period() {
         let now = at(2026, 12, 1, 9, 0);
@@ -456,7 +627,7 @@ mod tests {
             due.date_naive(),
             NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
         );
-        let p = ReportKind::Daily.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Daily.period_for(due, Language::En);
         assert_eq!(p.key, "2026-11-30");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
@@ -481,7 +652,7 @@ mod tests {
             due.date_naive(),
             NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
         );
-        let p = ReportKind::Weekly.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Weekly.period_for(due, Language::En);
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
         assert_eq!(p.key, "2026-W49");
@@ -497,7 +668,7 @@ mod tests {
             due.date_naive(),
             NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()
         );
-        let p = ReportKind::Semimonthly.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Semimonthly.period_for(due, Language::En);
         assert_eq!(p.key, "2026-12-A");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
@@ -506,7 +677,7 @@ mod tests {
         let due = ReportKind::Semimonthly
             .latest_due(now, &schedule(8))
             .unwrap();
-        let p = ReportKind::Semimonthly.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Semimonthly.period_for(due, Language::En);
         assert_eq!(p.key, "2026-12-B");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
@@ -516,14 +687,14 @@ mod tests {
     fn monthly_and_quarterly_periods() {
         let now = at(2026, 12, 1, 9, 0);
         let due = ReportKind::Monthly.latest_due(now, &schedule(8)).unwrap();
-        let p = ReportKind::Monthly.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Monthly.period_for(due, Language::En);
         assert_eq!(p.key, "2026-11");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
 
         let now = at(2026, 10, 1, 9, 0);
         let due = ReportKind::Quarterly.latest_due(now, &schedule(8)).unwrap();
-        let p = ReportKind::Quarterly.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Quarterly.period_for(due, Language::En);
         assert_eq!(p.key, "2026-Q3");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 7, 1).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
@@ -535,12 +706,12 @@ mod tests {
         let due = ReportKind::Semiannual
             .latest_due(now, &schedule(8))
             .unwrap();
-        let p = ReportKind::Semiannual.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Semiannual.period_for(due, Language::En);
         assert_eq!(p.key, "2026-H2");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 7, 1).unwrap());
 
         let due = ReportKind::Annual.latest_due(now, &schedule(8)).unwrap();
-        let p = ReportKind::Annual.period_for(due.date_naive(), Language::En);
+        let p = ReportKind::Annual.period_for(due, Language::En);
         assert_eq!(p.key, "2026");
         assert_eq!(p.start, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
         assert_eq!(p.end, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
@@ -550,19 +721,22 @@ mod tests {
     #[test]
     fn period_containing_matches_period_for() {
         let d = NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
-        let p = ReportKind::Weekly.period_containing(d, Language::En);
+        let p = ReportKind::Weekly.period_containing(d, Language::En, &tz());
         assert_eq!(p.key, "2026-W47");
-        let p = ReportKind::Monthly.period_containing(d, Language::En);
+        let p = ReportKind::Monthly.period_containing(d, Language::En, &tz());
         assert_eq!(p.key, "2026-11");
-        let p = ReportKind::Annual.period_containing(d, Language::En);
+        let p = ReportKind::Annual.period_containing(d, Language::En, &tz());
         assert_eq!(p.key, "2026");
+        let p = ReportKind::Hourly.period_containing(d, Language::En, &tz());
+        assert_eq!(p.key, "2026-11-18T23");
     }
 
     #[test]
     fn parse_report_kind() {
         assert_eq!("Daily".parse::<ReportKind>().unwrap(), ReportKind::Daily);
         assert_eq!("yearly".parse::<ReportKind>().unwrap(), ReportKind::Annual);
-        assert!("hourly".parse::<ReportKind>().is_err());
+        assert_eq!("hourly".parse::<ReportKind>().unwrap(), ReportKind::Hourly);
+        assert_eq!("hour".parse::<ReportKind>().unwrap(), ReportKind::Hourly);
     }
 
     #[test]
@@ -570,6 +744,10 @@ mod tests {
         let now = at(2026, 12, 1, 9, 0);
         let next = ReportKind::Daily.next_due(now, &schedule(8)).unwrap();
         assert_eq!(next, at(2026, 12, 2, 8, 0));
+
+        let next = ReportKind::Hourly.next_due(now, &schedule(8)).unwrap();
+        assert_eq!(next, at(2026, 12, 1, 10, 0));
+        assert_eq!(ReportKind::Hourly.latest_due(now, &schedule(8)), Some(now));
 
         // Weekly reports fire on Monday.
         let next = ReportKind::Weekly.next_due(now, &schedule(8)).unwrap();

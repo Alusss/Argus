@@ -7,16 +7,30 @@ pub mod net;
 pub mod system;
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
 use crate::config::Config;
-use crate::sample::{IfaceKind, Sample};
+use crate::sample::{
+    ConntrackSample, DiskUsage, FdSample, IfaceKind, ProcSample, Sample, Sockstat,
+};
 
 use self::cpu::CpuTimes;
 use self::disk::DiskCounters;
 use self::net::NetCounters;
+
+/// Last values of slow metrics, reused until their next refresh is due.
+#[derive(Default)]
+struct CachedMetrics {
+    disks: Vec<DiskUsage>,
+    sockstat: Option<Sockstat>,
+    procs: Option<ProcSample>,
+    fds: Option<FdSample>,
+    entropy: Option<u32>,
+    conntrack: Option<ConntrackSample>,
+    temp_max_c: Option<f32>,
+}
 
 pub struct Collector {
     cfg: Config,
@@ -26,6 +40,19 @@ pub struct Collector {
     kinds: HashMap<String, IfaceKind>,
     last_classify: Instant,
     last_sample: Option<Instant>,
+    cache: CachedMetrics,
+    last_disk_usage: Option<Instant>,
+    last_connections: Option<Instant>,
+    last_processes: Option<Instant>,
+    last_health: Option<Instant>,
+    last_temperature: Option<Instant>,
+}
+
+fn due(last: Option<Instant>, now: Instant, interval_secs: u64) -> bool {
+    match last {
+        None => true,
+        Some(t) => now.saturating_duration_since(t) >= Duration::from_secs(interval_secs.max(1)),
+    }
 }
 
 impl Collector {
@@ -39,6 +66,12 @@ impl Collector {
             kinds,
             last_classify: Instant::now(),
             last_sample: None,
+            cache: CachedMetrics::default(),
+            last_disk_usage: None,
+            last_connections: None,
+            last_processes: None,
+            last_health: None,
+            last_temperature: None,
         }
     }
 
@@ -84,7 +117,19 @@ impl Collector {
         } else {
             None
         };
-        let disks = disk::read_disk_usage(&self.cfg.collect);
+
+        let storage = &self.cfg.storage;
+        let granularity = &storage.granularity;
+        if due(
+            self.last_disk_usage,
+            now,
+            storage.effective_secs(granularity.disk_usage_secs),
+        ) {
+            self.cache.disks = disk::read_disk_usage(&self.cfg.collect);
+            self.last_disk_usage = Some(now);
+        }
+        let disks = self.cache.disks.clone();
+
         let curr_disks = disk::read_diskstats(&self.cfg.collect);
         let disk_io = if self.cfg.collect.disk_io {
             disk::disk_io_from(&self.prev_disks, &curr_disks, interval_ms)
@@ -101,36 +146,73 @@ impl Collector {
         let (nets, net_totals) = net::net_from(&self.prev_net, &curr_net, interval_ms, &self.kinds);
         self.prev_net = curr_net;
 
-        let sockstat = if self.cfg.collect.network_connections {
-            memory::read_sockstat()
-        } else {
-            None
-        };
-        let procs = if self.cfg.collect.processes {
-            system::read_proc_sample()
-        } else {
-            None
-        };
-        let fds = if self.cfg.collect.file_descriptors {
-            memory::read_file_nr()
-        } else {
-            None
-        };
-        let entropy = if self.cfg.collect.entropy {
-            memory::read_entropy()
-        } else {
-            None
-        };
-        let conntrack = if self.cfg.collect.conntrack {
-            memory::read_conntrack()
-        } else {
-            None
-        };
-        let temp_max_c = if self.cfg.collect.temperature {
-            system::read_temp_max()
-        } else {
-            None
-        };
+        if due(
+            self.last_connections,
+            now,
+            storage.effective_secs(granularity.connections_secs),
+        ) {
+            self.cache.sockstat = if self.cfg.collect.network_connections {
+                memory::read_sockstat()
+            } else {
+                None
+            };
+            self.last_connections = Some(now);
+        }
+        let sockstat = self.cache.sockstat.clone();
+
+        if due(
+            self.last_processes,
+            now,
+            storage.effective_secs(granularity.processes_secs),
+        ) {
+            self.cache.procs = if self.cfg.collect.processes {
+                system::read_proc_sample()
+            } else {
+                None
+            };
+            self.last_processes = Some(now);
+        }
+        let procs = self.cache.procs.clone();
+
+        if due(
+            self.last_health,
+            now,
+            storage.effective_secs(granularity.health_secs),
+        ) {
+            self.cache.fds = if self.cfg.collect.file_descriptors {
+                memory::read_file_nr()
+            } else {
+                None
+            };
+            self.cache.entropy = if self.cfg.collect.entropy {
+                memory::read_entropy()
+            } else {
+                None
+            };
+            self.cache.conntrack = if self.cfg.collect.conntrack {
+                memory::read_conntrack()
+            } else {
+                None
+            };
+            self.last_health = Some(now);
+        }
+        let fds = self.cache.fds.clone();
+        let entropy = self.cache.entropy;
+        let conntrack = self.cache.conntrack.clone();
+
+        if due(
+            self.last_temperature,
+            now,
+            storage.effective_secs(granularity.temperature_secs),
+        ) {
+            self.cache.temp_max_c = if self.cfg.collect.temperature {
+                system::read_temp_max()
+            } else {
+                None
+            };
+            self.last_temperature = Some(now);
+        }
+        let temp_max_c = self.cache.temp_max_c;
 
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -157,5 +239,27 @@ impl Collector {
             conntrack,
             temp_max_c,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_metrics_are_refreshed_on_their_own_cadence() {
+        let now = Instant::now();
+        assert!(due(None, now, 60));
+        assert!(!due(Some(now), now, 60));
+        assert!(!due(Some(now - Duration::from_secs(29)), now, 30));
+        assert!(due(Some(now - Duration::from_secs(30)), now, 30));
+    }
+
+    #[test]
+    fn granularity_never_runs_faster_than_the_base_tick() {
+        let cfg = Config::default();
+        assert_eq!(cfg.storage.effective_secs(0), 10);
+        assert_eq!(cfg.storage.effective_secs(5), 10);
+        assert_eq!(cfg.storage.effective_secs(60), 60);
     }
 }

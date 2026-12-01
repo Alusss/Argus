@@ -1,16 +1,22 @@
 //! PNG chart rendering with pure-Rust plotters + ab_glyph.
 
+use std::sync::Once;
+
 use anyhow::{Context, Result};
 use plotters::prelude::*;
 use plotters::style::register_font;
 
 use crate::config::Language;
 use crate::report::aggregate::ReportData;
+use crate::report::ReportKind;
 use crate::util::format_bytes;
 
 const FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 320;
+/// Hourly reports are generated 24x more often, so their charts stay smaller.
+const COMPACT_WIDTH: u32 = 720;
+const COMPACT_HEIGHT: u32 = 230;
 const BG: RGBColor = RGBColor(255, 255, 255);
 const GRID: RGBColor = RGBColor(226, 232, 240);
 const TEXT: RGBColor = RGBColor(51, 65, 85);
@@ -53,13 +59,24 @@ fn t(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
 }
 
 fn ensure_font() {
-    let _ = register_font("sans-serif", FontStyle::Normal, FONT);
+    // plotters keeps a process-wide font table. Registering from several test
+    // or report threads at once can interleave with rendering, so do it once.
+    static FONT_INIT: Once = Once::new();
+    FONT_INIT.call_once(|| {
+        let _ = register_font("sans-serif", FontStyle::Normal, FONT);
+    });
 }
 
 /// Render every chart that has data. Missing metrics are skipped.
 pub fn render_all(data: &ReportData) -> Vec<Chart> {
     ensure_font();
     let lang = data.language;
+    let compact = data.kind == ReportKind::Hourly;
+    let (width, height) = if compact {
+        (COMPACT_WIDTH, COMPACT_HEIGHT)
+    } else {
+        (WIDTH, HEIGHT)
+    };
     let mut charts = Vec::new();
 
     if !data.timeline.is_empty() {
@@ -75,6 +92,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
             ],
             Some(100.0),
             YFormat::Percent,
+            (width, height),
         ) {
             charts.push(Chart {
                 key: "cpu",
@@ -99,6 +117,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
             ],
             Some(100.0),
             YFormat::Percent,
+            (width, height),
         ) {
             charts.push(Chart {
                 key: "memory",
@@ -107,7 +126,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
             });
         }
 
-        if let Ok(png) = network_chart(data) {
+        if let Ok(png) = network_chart(data, (width, height)) {
             charts.push(Chart {
                 key: "network",
                 title: t(lang, "Public network traffic", "公网网络流量").to_string(),
@@ -115,46 +134,50 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
             });
         }
 
-        if let Ok(png) = line_chart(
-            &data.timeline.labels,
-            &[(
-                t(lang, "Load (1m)", "负载（1 分钟）"),
-                data.timeline.load.clone(),
-                ORANGE,
-            )],
-            None,
-            YFormat::Number,
-        ) {
-            charts.push(Chart {
-                key: "load",
-                title: t(lang, "System load", "系统负载").to_string(),
-                png,
-            });
-        }
-
-        if data.timeline.temp.iter().any(|v| v.is_some()) {
-            let values: Vec<f64> = data
-                .timeline
-                .temp
-                .iter()
-                .map(|v| v.unwrap_or(0.0))
-                .collect();
+        if !compact {
             if let Ok(png) = line_chart(
                 &data.timeline.labels,
-                &[(t(lang, "Temperature", "温度"), values, RED)],
+                &[(
+                    t(lang, "Load (1m)", "负载（1 分钟）"),
+                    data.timeline.load.clone(),
+                    ORANGE,
+                )],
                 None,
                 YFormat::Number,
+                (width, height),
             ) {
                 charts.push(Chart {
-                    key: "temperature",
-                    title: t(lang, "Temperature (°C)", "温度（°C）").to_string(),
+                    key: "load",
+                    title: t(lang, "System load", "系统负载").to_string(),
                     png,
                 });
+            }
+
+            if data.timeline.temp.iter().any(|v| v.is_some()) {
+                let values: Vec<f64> = data
+                    .timeline
+                    .temp
+                    .iter()
+                    .map(|v| v.unwrap_or(0.0))
+                    .collect();
+                if let Ok(png) = line_chart(
+                    &data.timeline.labels,
+                    &[(t(lang, "Temperature", "温度"), values, RED)],
+                    None,
+                    YFormat::Number,
+                    (width, height),
+                ) {
+                    charts.push(Chart {
+                        key: "temperature",
+                        title: t(lang, "Temperature (°C)", "温度（°C）").to_string(),
+                        png,
+                    });
+                }
             }
         }
     }
 
-    if !data.mounts.is_empty() {
+    if !compact && !data.mounts.is_empty() {
         if let Ok(png) = disk_chart(data) {
             charts.push(Chart {
                 key: "disk",
@@ -172,7 +195,9 @@ fn line_chart(
     series: &[(&str, Vec<f64>, RGBColor)],
     fixed_max: Option<f64>,
     format: YFormat,
+    size: (u32, u32),
 ) -> Result<Vec<u8>> {
+    let (width, height) = size;
     if labels.is_empty() {
         return Ok(Vec::new());
     }
@@ -190,9 +215,9 @@ fn line_chart(
     let n = labels.len();
     let x_max = (n.saturating_sub(1)).max(1) as f64;
 
-    let mut buf = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    let mut buf = vec![0u8; (width * height * 3) as usize];
     {
-        let root = BitMapBackend::with_buffer(&mut buf, (WIDTH, HEIGHT)).into_drawing_area();
+        let root = BitMapBackend::with_buffer(&mut buf, (width, height)).into_drawing_area();
         root.fill(&BG)?;
         let mut chart = ChartBuilder::on(&root)
             .margin_left(12)
@@ -239,10 +264,11 @@ fn line_chart(
             .label_font(("sans-serif", 12).into_font().color(&TEXT))
             .draw()?;
     }
-    encode_png(WIDTH, HEIGHT, &buf)
+    encode_png(width, height, &buf)
 }
 
-fn network_chart(data: &ReportData) -> Result<Vec<u8>> {
+fn network_chart(data: &ReportData, size: (u32, u32)) -> Result<Vec<u8>> {
+    let (width, height) = size;
     let labels = &data.timeline.labels;
     if labels.is_empty() {
         return Ok(Vec::new());
@@ -259,9 +285,9 @@ fn network_chart(data: &ReportData) -> Result<Vec<u8>> {
     let n = labels.len();
     let x_max = (n.saturating_sub(1)).max(1) as f64;
 
-    let mut buf = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    let mut buf = vec![0u8; (width * height * 3) as usize];
     {
-        let root = BitMapBackend::with_buffer(&mut buf, (WIDTH, HEIGHT)).into_drawing_area();
+        let root = BitMapBackend::with_buffer(&mut buf, (width, height)).into_drawing_area();
         root.fill(&BG)?;
         let mut chart = ChartBuilder::on(&root)
             .margin_left(12)
@@ -314,7 +340,7 @@ fn network_chart(data: &ReportData) -> Result<Vec<u8>> {
             .label_font(("sans-serif", 12).into_font().color(&TEXT))
             .draw()?;
     }
-    encode_png(WIDTH, HEIGHT, &buf)
+    encode_png(width, height, &buf)
 }
 
 fn disk_chart(data: &ReportData) -> Result<Vec<u8>> {
@@ -394,6 +420,7 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>> {
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Best);
         let mut writer = encoder.write_header().context("write PNG header")?;
         writer
             .write_image_data(rgb)
@@ -421,6 +448,7 @@ mod tests {
                 start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
                 end: NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
                 label: "Dec 1".into(),
+                window: None,
             },
             hostname: "host".into(),
             distro: "Debian".into(),
@@ -431,8 +459,6 @@ mod tests {
             timezone: "UTC".into(),
             generated_at: chrono::Utc::now().with_timezone(&tz),
             language: Language::En,
-            days: vec![],
-            daily_points: vec![],
             timeline: Timeline {
                 labels: vec!["00:00".into(), "01:00".into(), "02:00".into()],
                 cpu_avg: vec![10.0, 20.0, 30.0],
@@ -477,7 +503,6 @@ mod tests {
             temp: None,
             alerts: Default::default(),
             peaks: Default::default(),
-            hourly: vec![],
         }
     }
 
@@ -488,6 +513,20 @@ mod tests {
         for chart in &charts {
             assert!(chart.png.starts_with(&[0x89, b'P', b'N', b'G']));
             assert!(chart.png.len() > 500);
+        }
+    }
+
+    #[test]
+    fn hourly_reports_use_three_compact_charts() {
+        let mut d = data();
+        d.kind = ReportKind::Hourly;
+        let charts = render_all(&d);
+        let keys: Vec<&str> = charts.iter().map(|chart| chart.key).collect();
+        assert_eq!(keys, vec!["cpu", "memory", "network"]);
+        for chart in &charts {
+            let width = u32::from_be_bytes(chart.png[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(chart.png[20..24].try_into().unwrap());
+            assert_eq!((width, height), (COMPACT_WIDTH, COMPACT_HEIGHT));
         }
     }
 

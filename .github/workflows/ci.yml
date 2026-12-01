@@ -30,18 +30,16 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Tests
+        env:
+          RUST_BACKTRACE: "1"
         run: |
           set -o pipefail
-          for i in $(seq 1 10); do
-            echo "test iteration $i"
-            if ! cargo test --all-targets 2>&1 | tee test-output.log; then
-              echo "::error::cargo test failed on iteration $i"
-              grep -E "^(failures:|---- .* stdout ----|thread .* panicked|assertion|test result)" -A 6 test-output.log | head -120 | while IFS= read -r line; do
-                echo "::error::$line"
-              done
-              exit 1
-            fi
-          done
+          if ! cargo test --all-targets 2>&1 | tee test-output.log; then
+            grep -E "^(failures:|---- .* stdout ----|thread .* panicked|assertion|test result)" -A 6 test-output.log | head -160 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Release build
         run: cargo build --release

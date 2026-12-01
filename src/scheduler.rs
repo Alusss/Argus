@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration as StdDuration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 
@@ -14,8 +14,9 @@ use crate::report::aggregate;
 use crate::report::charts;
 use crate::report::html::{self, Embed};
 use crate::report::{Period, ReportKind};
+use crate::sample::Sample;
 use crate::storage::{self, Store};
-use crate::summary::{summarize_day, DailySummary};
+use crate::summary::{summarize_day, summarize_window, DailySummary};
 
 /// Result of generating and delivering one report.
 #[derive(Debug, Clone)]
@@ -28,8 +29,29 @@ pub struct ReportOutcome {
     pub status: &'static str,
 }
 
+/// The period has no raw samples, so retrying cannot help.
+#[derive(Debug)]
+pub struct NoSamples {
+    pub kind: ReportKind,
+    pub key: String,
+}
+
+impl std::fmt::Display for NoSamples {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no samples available for {} {}",
+            self.kind.config_name(),
+            self.key
+        )
+    }
+}
+
+impl std::error::Error for NoSamples {}
+
 #[derive(Debug, Clone, Default)]
 struct RetryState {
+    period: String,
     attempts: u32,
     next_at: Option<DateTime<Utc>>,
 }
@@ -64,6 +86,26 @@ pub fn summaries_for_period(
     Ok(days)
 }
 
+/// Raw samples inside an exact time window (used by hourly reports).
+pub fn samples_for_period(store: &Store, period: &Period) -> Result<Vec<Sample>> {
+    let Some((start, end)) = period.window else {
+        return Ok(Vec::new());
+    };
+    let mut samples = Vec::new();
+    for day in period.days() {
+        for sample in store
+            .read_day(day)
+            .with_context(|| format!("cannot read samples for {day}"))?
+        {
+            if sample.ts >= start && sample.ts < end {
+                samples.push(sample);
+            }
+        }
+    }
+    samples.sort_by_key(|s| s.ts);
+    Ok(samples)
+}
+
 /// Generate a report, store it locally, optionally upload it and email it.
 pub fn generate_report(
     cfg: &Config,
@@ -73,17 +115,30 @@ pub fn generate_report(
     now: DateTime<Tz>,
     send_email: bool,
 ) -> Result<ReportOutcome> {
-    let days = summaries_for_period(cfg, store, &period)?;
-    if days.is_empty() {
-        bail!(
-            "no samples available for {} {} ({} – {})",
-            kind.config_name(),
-            period.key,
-            period.start,
-            period.end
-        );
-    }
-    let data = aggregate::build(cfg, kind, period.clone(), days, now);
+    let data = if kind == ReportKind::Hourly {
+        let samples = samples_for_period(store, &period)?;
+        if samples.is_empty() {
+            return Err(anyhow::Error::new(NoSamples {
+                kind,
+                key: period.key.clone(),
+            }));
+        }
+        let expected_secs = period
+            .window
+            .map(|(start, end)| (end - start).max(1) as u64)
+            .unwrap_or(3600);
+        let summary = summarize_window(cfg, period.start, &samples, expected_secs);
+        aggregate::build_hourly(cfg, period.clone(), summary, &samples, now)
+    } else {
+        let days = summaries_for_period(cfg, store, &period)?;
+        if days.is_empty() {
+            return Err(anyhow::Error::new(NoSamples {
+                kind,
+                key: period.key.clone(),
+            }));
+        }
+        aggregate::build(cfg, kind, period.clone(), days, now)
+    };
     let charts = charts::render_all(&data);
 
     // The hosted copy is always self-contained.
@@ -161,8 +216,6 @@ pub struct Scheduler {
     store: Store,
     state: storage::State,
     retry: HashMap<ReportKind, RetryState>,
-    last_summary_refresh: Option<Instant>,
-    last_summary_date: Option<NaiveDate>,
     last_cleanup: Option<Instant>,
     last_tick_date: Option<NaiveDate>,
 }
@@ -175,8 +228,6 @@ impl Scheduler {
             store,
             state,
             retry: HashMap::new(),
-            last_summary_refresh: None,
-            last_summary_date: None,
             last_cleanup: None,
             last_tick_date: None,
         }
@@ -186,26 +237,22 @@ impl Scheduler {
         &self.state
     }
 
-    /// Refresh daily summaries. Incomplete days are rebuilt periodically and
-    /// the previous day is rebuilt once after midnight so it is complete.
+    /// Refresh daily summaries on startup and when the local date changes.
+    /// Current-day summaries are not rebuilt on every scheduler tick: scheduled
+    /// reports only cover completed periods, and rebuilding them every few
+    /// minutes would read the whole day's samples for no benefit.
     pub fn refresh_summaries(&mut self, now: DateTime<Tz>, force_recent: bool) -> Result<usize> {
         let today = now.date_naive();
         let yesterday = today - Duration::days(1);
-        let refresh_today = force_recent
-            || self.last_summary_date != Some(today)
-            || self
-                .last_summary_refresh
-                .map(|t| t.elapsed() >= StdDuration::from_secs(300))
-                .unwrap_or(true);
-
         let mut built = 0usize;
         for day in self.store.sample_days() {
-            let recent = day == today || (force_recent && day == yesterday);
             let has_summary = self.store.has_summary(day);
-            if has_summary && !recent {
-                continue;
-            }
-            if day == today && has_summary && !refresh_today {
+            let rebuild = if day == today || day == yesterday {
+                force_recent || !has_summary
+            } else {
+                !has_summary
+            };
+            if !rebuild {
                 continue;
             }
             let samples = self
@@ -221,8 +268,6 @@ impl Scheduler {
             built += 1;
         }
 
-        self.last_summary_refresh = Some(Instant::now());
-        self.last_summary_date = Some(today);
         if built > 0 {
             self.store.save_state(&self.state)?;
             tracing::info!(days = built, "daily summaries updated");
@@ -234,7 +279,13 @@ impl Scheduler {
     pub fn tick(&mut self, now: DateTime<Tz>) -> Result<()> {
         let today = now.date_naive();
         let new_day = self.last_tick_date != Some(today);
-        self.refresh_summaries(now, new_day)?;
+        if new_day {
+            // Rebuild recent summaries only when the date actually changes.
+            // On startup, existing summaries are kept to avoid re-reading a
+            // full day of samples after every service restart.
+            let midnight_rollover = self.last_tick_date.is_some();
+            self.refresh_summaries(now, midnight_rollover)?;
+        }
         self.last_tick_date = Some(today);
 
         // Reports whose period began before the daemon was first installed
@@ -243,12 +294,11 @@ impl Scheduler {
             self.state.installed_at = Some(now.timestamp());
             self.store.save_state(&self.state)?;
         }
-        let install_date = self
-            .state
-            .installed_at
-            .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
+        let installed_at = self.state.installed_at.unwrap_or_else(|| now.timestamp());
+        let install_date = DateTime::<Utc>::from_timestamp(installed_at, 0)
             .map(|dt| dt.with_timezone(&now.timezone().to_owned()).date_naive())
             .unwrap_or(today);
+        let now_utc = now.with_timezone(&Utc);
 
         for kind in ReportKind::ALL {
             let schedule = self.cfg.report_schedule(kind);
@@ -261,18 +311,23 @@ impl Scheduler {
             if !within_catch_up(now, due, self.cfg.reports.catch_up_hours) {
                 continue;
             }
-            let period = kind.period_for(due.date_naive(), self.cfg.general.language);
-            if period.start < install_date {
+            let period = kind.period_for(due, self.cfg.language());
+            let started_before_install = if kind == ReportKind::Hourly {
+                period
+                    .window
+                    .map(|(start, _)| start < installed_at)
+                    .unwrap_or(true)
+            } else {
+                period.start < install_date
+            };
+            if started_before_install {
                 continue;
             }
             if storage::already_sent(&self.state, kind.config_name(), &period.key) {
                 continue;
             }
             if let Some(retry) = self.retry.get(&kind) {
-                if retry
-                    .next_at
-                    .map(|t| t > now.with_timezone(&Utc))
-                    .unwrap_or(false)
+                if retry.period == period.key && retry.next_at.map(|t| t > now_utc).unwrap_or(false)
                 {
                     continue;
                 }
@@ -289,11 +344,26 @@ impl Scheduler {
                     self.store.save_state(&self.state)?;
                     self.retry.remove(&kind);
                 }
+                Err(err) if err.downcast_ref::<NoSamples>().is_some() => {
+                    tracing::info!(
+                        kind = kind.config_name(),
+                        period = %period.key,
+                        "no samples in period; skipping without retry"
+                    );
+                    storage::mark_sent(&mut self.state, kind.config_name(), &period.key, "empty");
+                    self.store.save_state(&self.state)?;
+                    self.retry.remove(&kind);
+                }
                 Err(err) => {
                     let retry = self.retry.entry(kind).or_default();
+                    if retry.period != period.key {
+                        retry.period = period.key.clone();
+                        retry.attempts = 0;
+                        retry.next_at = None;
+                    }
                     retry.attempts = retry.attempts.saturating_add(1);
                     let delay = retry_delay_secs(retry.attempts);
-                    retry.next_at = Some(now.with_timezone(&Utc) + Duration::seconds(delay as i64));
+                    retry.next_at = Some(now_utc + Duration::seconds(delay as i64));
                     tracing::error!(
                         kind = kind.config_name(),
                         period = %period.key,
@@ -384,7 +454,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config::default();
         cfg.general.data_dir = dir.path().join("data");
-        cfg.general.language = Language::En;
+        cfg.general.language = Some(Language::En);
         cfg.storage.sample_interval_secs = 10;
         cfg.email.enabled = false;
         cfg.kodo.enabled = false;
@@ -430,7 +500,7 @@ mod tests {
         store.append_sample(&sample).unwrap();
 
         let due = at(2026, 12, 1, 8, 0);
-        let period = ReportKind::Daily.period_for(due.date_naive(), Language::En);
+        let period = ReportKind::Daily.period_for(due, Language::En);
         let outcome = generate_report(&cfg, &store, ReportKind::Daily, period, now, true).unwrap();
         assert!(!outcome.emailed);
         assert_eq!(outcome.status, "stored");
@@ -439,11 +509,79 @@ mod tests {
     }
 
     #[test]
+    fn generates_hourly_report_from_raw_samples() {
+        let (_dir, cfg, store) = setup();
+        let tz = cfg.tz().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        for minute in [10, 25, 40, 55] {
+            let mut sample = Sample {
+                ts: local_datetime(
+                    date,
+                    chrono::NaiveTime::from_hms_opt(8, minute, 0).unwrap(),
+                    &tz,
+                )
+                .unwrap()
+                .timestamp(),
+                interval_ms: 10_000,
+                ..Default::default()
+            };
+            sample.cpu.usage_pct = 20.0 + minute as f32 / 10.0;
+            sample.cpu.cores = 2;
+            sample.mem.total_bytes = 1000;
+            sample.mem.used_bytes = 300;
+            store.append_sample(&sample).unwrap();
+        }
+
+        let now = at(2026, 12, 1, 9, 1);
+        let period = ReportKind::Hourly.period_for(at(2026, 12, 1, 9, 0), Language::En);
+        let outcome = generate_report(&cfg, &store, ReportKind::Hourly, period, now, true).unwrap();
+        assert_eq!(outcome.status, "stored");
+        let path = outcome.path.to_string_lossy().to_string();
+        assert!(path.contains("hourly"));
+        assert!(path.contains("2026-12-01T08"));
+
+        let html = std::fs::read_to_string(&outcome.path).unwrap();
+        assert!(html.contains("08:00"));
+        assert!(html.contains("09:00"));
+        assert!(html.contains("Hourly report"));
+        let size = std::fs::metadata(&outcome.path).unwrap().len();
+        assert!(
+            size < 500 * 1024,
+            "hourly report should stay compact, got {size} bytes"
+        );
+    }
+
+    #[test]
+    fn hourly_samples_are_limited_to_the_window() {
+        let (_dir, cfg, store) = setup();
+        let tz = cfg.tz().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        for hour in [7, 8, 9] {
+            let mut sample = Sample {
+                ts: local_datetime(
+                    date,
+                    chrono::NaiveTime::from_hms_opt(hour, 30, 0).unwrap(),
+                    &tz,
+                )
+                .unwrap()
+                .timestamp(),
+                interval_ms: 10_000,
+                ..Default::default()
+            };
+            sample.cpu.usage_pct = hour as f32;
+            store.append_sample(&sample).unwrap();
+        }
+        let period = ReportKind::Hourly.period_for(at(2026, 12, 1, 9, 0), Language::En);
+        let samples = samples_for_period(&store, &period).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].cpu.usage_pct, 8.0);
+    }
+
+    #[test]
     fn empty_period_is_an_error() {
         let (_dir, cfg, store) = setup();
         let now = at(2026, 12, 1, 9, 0);
-        let period = ReportKind::Daily
-            .period_for(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), Language::En);
+        let period = ReportKind::Daily.period_for(at(2026, 12, 1, 0, 0), Language::En);
         assert!(generate_report(&cfg, &store, ReportKind::Daily, period, now, true).is_err());
     }
 

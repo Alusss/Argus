@@ -522,7 +522,11 @@ pub fn run(
                 );
                 return Ok(());
             }
-            if cfg.general.language != language {
+            if cfg
+                .general
+                .language
+                .is_some_and(|configured| configured != language)
+            {
                 println!(
                     "{}",
                     tr(
@@ -636,7 +640,6 @@ pub fn run(
 
     set_string(config_path, "general.hostname", &hostname)?;
     set_string(config_path, "general.timezone", &timezone)?;
-    set_string(config_path, "general.language", language.code())?;
     set(
         config_path,
         "network.public_uplink_mbps",

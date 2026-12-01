@@ -9,6 +9,10 @@ can also be uploaded to Qiniu Kodo and delivered as a link.
 
 [中文文档](README.zh-CN.md)
 
+Project documentation: [architecture](docs/architecture.md) ·
+[configuration](docs/configuration.md) · [operations](docs/operations.md) ·
+[development](docs/development.md)
+
 ## Why Argus
 
 - **One static binary.** No database, no agent, no runtime dependencies.
@@ -16,8 +20,9 @@ can also be uploaded to Qiniu Kodo and delivered as a link.
   scheduler thread. A 10-second interval typically costs a few megabytes of RAM.
 - **Reports that people read.** Charts, tables, alerts, analysis and a conclusion,
   in English or Chinese.
-- **Seven report periods.** Daily, weekly, semi-monthly, monthly, quarterly,
-  semi-annual and annual reports, each independently scheduled.
+- **Eight report periods.** Hourly, daily, weekly, semi-monthly, monthly,
+  quarterly, semi-annual and annual reports, each independently scheduled.
+  Hourly reports use a compact layout to keep storage and email size low.
 - **Email first.** Full HTML email with inline charts. Optional Qiniu Kodo upload
   switches the email to a compact link.
 - **Designed for small servers.** Works on Debian, Ubuntu, CentOS/RHEL, Rocky,
@@ -123,15 +128,17 @@ Each report contains:
 
 | Report | Period covered | Default |
 |---|---|---|
+| Hourly | Previous clock hour | Enabled, every hour |
 | Daily | Previous day | Enabled, 08:00 |
 | Weekly | Previous ISO week | Enabled, 08:00 |
 | Semi-monthly | 1st–15th or 16th–end | Disabled |
 | Monthly | Previous calendar month | Enabled, 08:00 |
 | Quarterly | Previous quarter | Disabled |
 | Semi-annual | Previous half-year | Disabled |
-| Annual | Previous calendar year | Enabled, 08:00 |
+| Annual | Previous calendar year | Disabled |
 
-All schedules use the configured timezone. `reports.catch_up_hours` controls how
+The hourly report uses only the minute part of `send_time`, so `"00:05"` means
+every hour at minute 5. All schedules use the configured timezone. `reports.catch_up_hours` controls how
 late a missed report may still be delivered after a restart (default 24 hours).
 Reports whose period began before the daemon was first installed are skipped.
 
@@ -150,13 +157,37 @@ The main sections are:
 |---|---|
 | `[general]` | Hostname, timezone, report language, data directory |
 | `[logging]` | Log path, level, rotation size and backup count |
-| `[storage]` | Sampling interval, retention, quota, summary/report retention |
+| `[storage]` | Base sampling interval, per-metric granularity, retention, quota |
 | `[collect]` | Optional collectors and mount/interface exclusions |
 | `[network]` | Public/private bandwidth caps and interface overrides |
 | `[email]` | SMTP credentials, sender, recipients, link-only mode |
 | `[kodo]` | Qiniu Kodo credentials, bucket, domain, key prefix |
 | `[alerts]` | Warning and critical thresholds |
 | `[reports]` | Catch-up window and per-kind schedules |
+
+### Sampling granularity
+
+One base tick (`storage.sample_interval_secs`, default 10 seconds) drives the
+fast-changing metrics. Expensive or slow metrics refresh on their own cadence
+and reuse the last value in between, so reports stay accurate without scanning
+`/proc` and `/sys` on every tick:
+
+| Group | Default | Rationale |
+|---|---|---|
+| CPU, memory, load, PSI, disk I/O, network | 10s | peaks and rates need fine resolution |
+| Connections | 30s | socket counts change slowly |
+| Disk usage, processes, health, temperature | 60s | statvfs and full `/proc` scans are expensive |
+
+Every group is configurable under `[storage.granularity]`. Values below the base
+tick are clamped to it; `0` follows the base tick.
+
+### Report language
+
+`general.language` is commented out by default. When it is absent, Argus checks
+`LC_ALL`, `LC_MESSAGES`, `LANG`, then `/etc/locale.conf` and `/etc/default/locale`.
+Simplified Chinese locales (`zh_CN`, `zh_SG`, `zh-Hans`) produce Chinese reports;
+every other locale produces English. Setting `language = "zh"` or `"en"` in
+`/etc/argus.conf` always overrides auto-detection.
 
 Validate and apply changes:
 
@@ -280,8 +311,9 @@ argus version                 Print version
 ```
 
 `report` accepts `--date YYYY-MM-DD` (a day inside the period) or `--period KEY`
-(for example `2026-11`, `2026-W48`, `2026-Q3`). `--no-email` stores the report
-without sending it.
+(for example `2026-11`, `2026-W48`, `2026-Q3`, `2026-12-01T07`). For hourly
+reports, `--hour 0-23` selects a clock hour (default: the previous full hour).
+`--no-email` stores the report without sending it.
 
 ## Service management
 
@@ -365,9 +397,14 @@ curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/uninstall.sh | su
 ```bash
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --all-targets
 cargo build --release
+./scripts/check-secrets.sh
 ```
+
+See [docs/development.md](docs/development.md) for the source layout, extension
+guide and release process. The full documentation set starts at
+[docs/README.md](docs/README.md).
 
 The codebase is organized as:
 

@@ -329,6 +329,31 @@ fn alert_update(
 
 /// Build a daily summary from raw samples. Samples must belong to `date`.
 pub fn summarize_day(cfg: &Config, date: NaiveDate, samples: &[Sample]) -> DailySummary {
+    let tz = cfg.tz().unwrap_or(chrono_tz::Tz::UTC);
+    let day_start = midnight(date, &tz);
+    let day_end = midnight(date + chrono::Duration::days(1), &tz);
+    let expected_secs = (day_end - day_start).num_seconds().max(1) as u64;
+    summarize(cfg, date, samples, expected_secs, true)
+}
+
+/// Build a summary for an arbitrary window (an hour, a DST day, ...).
+/// Samples must already be limited to the window.
+pub fn summarize_window(
+    cfg: &Config,
+    date: NaiveDate,
+    samples: &[Sample],
+    expected_secs: u64,
+) -> DailySummary {
+    summarize(cfg, date, samples, expected_secs, false)
+}
+
+fn summarize(
+    cfg: &Config,
+    date: NaiveDate,
+    samples: &[Sample],
+    expected_secs: u64,
+    include_hourly: bool,
+) -> DailySummary {
     if samples.is_empty() {
         return DailySummary::empty(&date.to_string());
     }
@@ -338,12 +363,10 @@ pub fn summarize_day(cfg: &Config, date: NaiveDate, samples: &[Sample]) -> Daily
         .map(|s| (s.interval_ms as f64 / 1000.0).round() as u64)
         .filter(|v| *v >= 1)
         .unwrap_or(cfg.storage.sample_interval_secs);
+    let expected_secs = expected_secs.max(1);
+    let expected_samples = (expected_secs / interval).max(1);
     let cores = samples.iter().map(|s| s.cpu.cores).max().unwrap_or(0);
     let mem_total_bytes = samples.iter().map(|s| s.mem.total_bytes).max().unwrap_or(0);
-    let day_start = midnight(date, &tz);
-    let day_end = midnight(date + chrono::Duration::days(1), &tz);
-    let expected_secs = (day_end - day_start).num_seconds().max(1) as u64;
-    let expected_samples = (expected_secs / interval).max(1);
 
     let mut sorted: Vec<&Sample> = samples.iter().collect();
     sorted.sort_by_key(|s| s.ts);
@@ -371,10 +394,6 @@ pub fn summarize_day(cfg: &Config, date: NaiveDate, samples: &[Sample]) -> Daily
     for sample in &sorted {
         let ts = sample.ts;
         let dt_secs = sample.interval_ms as f64 / 1000.0;
-        let hour = DateTime::<Utc>::from_timestamp(ts, 0)
-            .map(|d| d.with_timezone(&tz).hour())
-            .unwrap_or(0) as usize;
-        let hour = hour.min(23);
 
         cpu.add(sample.cpu.usage_pct as f64);
         mem.add(sample.mem_usage_pct());
@@ -496,25 +515,30 @@ pub fn summarize_day(cfg: &Config, date: NaiveDate, samples: &[Sample]) -> Daily
             );
         }
 
-        let h = &mut hours[hour];
-        h.cpu.add(sample.cpu.usage_pct as f64);
-        h.iowait.add(sample.cpu.iowait_pct as f64);
-        h.mem.add(sample.mem_usage_pct());
-        h.load.add(sample.load.load1 as f64);
-        h.public_rx.add(sample.net_totals.public_rx_bps);
-        h.public_tx.add(sample.net_totals.public_tx_bps);
-        h.private_rx.add(sample.net_totals.private_rx_bps);
-        h.private_tx.add(sample.net_totals.private_tx_bps);
-        h.disk_read.add(hour_disk_read);
-        h.disk_write.add(hour_disk_write);
-        if let Some(s) = &sample.sockstat {
-            h.tcp.add(s.tcp_inuse as f64);
-        }
-        if let Some(p) = &sample.procs {
-            h.procs.add(p.total as f64);
-        }
-        if let Some(t) = sample.temp_max_c {
-            h.temp.add(t as f64);
+        if include_hourly {
+            let hour = DateTime::<Utc>::from_timestamp(ts, 0)
+                .map(|d| d.with_timezone(&tz).hour())
+                .unwrap_or(0) as usize;
+            let h = &mut hours[hour.min(23)];
+            h.cpu.add(sample.cpu.usage_pct as f64);
+            h.iowait.add(sample.cpu.iowait_pct as f64);
+            h.mem.add(sample.mem_usage_pct());
+            h.load.add(sample.load.load1 as f64);
+            h.public_rx.add(sample.net_totals.public_rx_bps);
+            h.public_tx.add(sample.net_totals.public_tx_bps);
+            h.private_rx.add(sample.net_totals.private_rx_bps);
+            h.private_tx.add(sample.net_totals.private_tx_bps);
+            h.disk_read.add(hour_disk_read);
+            h.disk_write.add(hour_disk_write);
+            if let Some(s) = &sample.sockstat {
+                h.tcp.add(s.tcp_inuse as f64);
+            }
+            if let Some(p) = &sample.procs {
+                h.procs.add(p.total as f64);
+            }
+            if let Some(t) = sample.temp_max_c {
+                h.temp.add(t as f64);
+            }
         }
     }
 
@@ -587,11 +611,15 @@ pub fn summarize_day(cfg: &Config, date: NaiveDate, samples: &[Sample]) -> Daily
     let coverage_pct = (covered_secs as f64 / expected_secs as f64 * 100.0).min(100.0) as f32;
     let downtime_secs = expected_secs.saturating_sub(covered_secs);
 
-    let hourly = hours
-        .iter_mut()
-        .enumerate()
-        .map(|(hour, acc)| acc.finish(hour as u8))
-        .collect();
+    let hourly = if include_hourly {
+        hours
+            .iter_mut()
+            .enumerate()
+            .map(|(hour, acc)| acc.finish(hour as u8))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let temp_summary = {
         let s = temp.summary();

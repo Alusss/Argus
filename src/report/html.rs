@@ -8,6 +8,7 @@ use crate::config::Language;
 use crate::report::aggregate::ReportData;
 use crate::report::charts::Chart;
 use crate::report::insights::{conclusion, overall_level, Insight, InsightLevel};
+use crate::report::ReportKind;
 use crate::util::{format_bytes, format_duration, html_escape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,10 +254,11 @@ pub fn render(
         ],
         vec![
             t(lang, "Report period", "报告周期").to_string(),
-            format!(
-                "{} – {}",
-                data.period.start,
-                data.period.end - chrono::Duration::days(1)
+            data.period.range_text(
+                &data
+                    .timezone
+                    .parse::<chrono_tz::Tz>()
+                    .unwrap_or(chrono_tz::Tz::UTC),
             ),
         ],
         vec![
@@ -265,10 +267,17 @@ pub fn render(
         ],
         vec![
             t(lang, "Samples", "采样数").to_string(),
-            format!(
-                "{} ({} / {} days)",
-                data.total_samples, data.data_days, data.expected_days
-            ),
+            if data.kind == ReportKind::Hourly {
+                format!(
+                    "{} ({:.1}% of window)",
+                    data.total_samples, data.coverage_pct
+                )
+            } else {
+                format!(
+                    "{} ({} / {} days)",
+                    data.total_samples, data.data_days, data.expected_days
+                )
+            },
         ],
     ];
     let _ = write!(
@@ -767,6 +776,7 @@ mod tests {
                 start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
                 end: NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
                 label: "Dec 1, 2026".into(),
+                window: None,
             },
             hostname: "web<01>".into(),
             distro: "Debian 13".into(),
@@ -777,8 +787,6 @@ mod tests {
             timezone: "Asia/Shanghai".into(),
             generated_at: chrono::Utc::now().with_timezone(&tz),
             language: Language::En,
-            days: vec![],
-            daily_points: vec![],
             timeline: Timeline {
                 labels: vec!["00:00".into()],
                 cpu_avg: vec![10.0],
@@ -842,7 +850,6 @@ mod tests {
             temp: None,
             alerts: Default::default(),
             peaks: Peaks::default(),
-            hourly: vec![],
         }
     }
 

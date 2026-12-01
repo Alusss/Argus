@@ -8,13 +8,22 @@ Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它�
 
 [English](README.md)
 
+项目文档：[架构](docs/zh-CN/architecture.md) ·
+[配置](docs/zh-CN/configuration.md) · [运维](docs/zh-CN/operations.md) ·
+[开发](docs/zh-CN/development.md)
+
+项目文档：[架构](docs/zh-CN/architecture.md) ·
+[配置](docs/zh-CN/configuration.md) · [运维](docs/zh-CN/operations.md) ·
+[开发](docs/zh-CN/development.md)
+
 ## 为什么选择 Argus
 
 - **一个静态二进制文件。** 不需要数据库、Agent 或运行时依赖。
 - **资源占用低。** 直接解析 `/proc` 与 `/sys`，只有一个采集线程和一个调度线程。
   10 秒采样间隔通常只占用几 MB 内存。
 - **报告易读。** 图表、表格、告警、分析与结论，支持中文和英文。
-- **七种报告周期。** 日报、周报、半月报、月报、季报、半年报、年报，均可独立开关。
+- **八种报告周期。** 时报、日报、周报、半月报、月报、季报、半年报、年报，均可独立开关。
+  时报使用紧凑版式，降低存储占用与邮件体积。
 - **邮件优先。** 完整 HTML 邮件内嵌图表；可选上传七牛云 Kodo 后改为精简链接邮件。
 - **面向小服务器。** 适用于 Debian、Ubuntu、CentOS/RHEL、Rocky、AlmaLinux 等
   使用 systemd 的发行版，支持 x86_64 与 aarch64。
@@ -116,14 +125,16 @@ systemctl status argus
 
 | 报告 | 覆盖周期 | 默认 |
 |---|---|---|
+| 时报 | 上一个整点小时 | 启用，每小时 |
 | 日报 | 前一天 | 启用，08:00 |
 | 周报 | 上一个 ISO 周 | 启用，08:00 |
 | 半月报 | 1–15 日或 16 日–月末 | 禁用 |
 | 月报 | 上一个自然月 | 启用，08:00 |
 | 季报 | 上一个季度 | 禁用 |
 | 半年报 | 上一个半年 | 禁用 |
-| 年报 | 上一个自然年 | 启用，08:00 |
+| 年报 | 上一个自然年 | 禁用 |
 
+时报仅使用 `send_time` 的分钟部分，例如 `"00:05"` 表示每小时第 5 分钟发送。
 所有计划使用配置的时区。`reports.catch_up_hours` 控制服务重启后错过多久的报告仍可
 补发（默认 24 小时）。周期开始时间早于首次安装时间的报告会被跳过。
 
@@ -141,13 +152,35 @@ systemctl status argus
 |---|---|
 | `[general]` | 主机名、时区、报告语言、数据目录 |
 | `[logging]` | 日志路径、级别、轮转大小与备份数 |
-| `[storage]` | 采样间隔、保留天数、容量上限、汇总/报告保留 |
+| `[storage]` | 基础采样间隔、分组采集粒度、保留天数、容量上限 |
 | `[collect]` | 可选采集器、挂载点与网卡排除 |
 | `[network]` | 公网/内网带宽上限与网卡覆盖 |
 | `[email]` | SMTP 凭据、发件人、收件人、仅链接模式 |
 | `[kodo]` | 七牛云 Kodo 凭据、存储空间、域名、对象前缀 |
 | `[alerts]` | 警告与严重阈值 |
 | `[reports]` | 补发窗口与各报告计划 |
+
+### 采集粒度
+
+一个基础节拍（`storage.sample_interval_secs`，默认 10 秒）负责变化快的指标。
+高开销或慢变量按各自周期刷新，两次刷新之间复用上一次的值，因此报告精度不受影响，
+又不必每个节拍都扫描 `/proc` 与 `/sys`：
+
+| 分组 | 默认 | 依据 |
+|---|---|---|
+| CPU、内存、负载、PSI、磁盘吞吐、网络 | 10 秒 | 峰值与速率需要足够细的采样 |
+| 连接数 | 30 秒 | socket 数量变化较慢 |
+| 磁盘用量、进程数、健康项、温度 | 60 秒 | statvfs 与全量 `/proc` 扫描开销较高 |
+
+每组都可在 `[storage.granularity]` 中配置。低于基础节拍的值会按基础节拍生效；
+`0` 表示跟随基础节拍。
+
+### 报告语言
+
+`general.language` 默认被注释掉。未配置时，Argus 依次读取 `LC_ALL`、
+`LC_MESSAGES`、`LANG`，再读取 `/etc/locale.conf` 与 `/etc/default/locale`。
+简体中文 locale（`zh_CN`、`zh_SG`、`zh-Hans`）使用中文报告，其他语言一律使用英文。
+在 `/etc/argus.conf` 中显式设置 `language = "zh"` 或 `"en"` 时，始终以配置为准。
 
 校验并应用修改：
 
@@ -266,7 +299,8 @@ argus version                 打印版本
 ```
 
 `report` 支持 `--date YYYY-MM-DD`（周期内任意一天）或 `--period KEY`
-（例如 `2026-11`、`2026-W48`、`2026-Q3`）。`--no-email` 只保存报告，不发送邮件。
+（例如 `2026-11`、`2026-W48`、`2026-Q3`、`2026-12-01T07`）。时报可用
+`--hour 0-23` 指定整点小时（默认上一个完整小时）。`--no-email` 只保存报告，不发送邮件。
 
 ## 服务管理
 
@@ -341,9 +375,13 @@ curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/uninstall.sh | su
 ```bash
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --all-targets
 cargo build --release
+./scripts/check-secrets.sh
 ```
+
+源码结构、扩展方式与发布流程见 [docs/zh-CN/development.md](docs/zh-CN/development.md)，
+完整文档索引见 [docs/zh-CN/README.md](docs/zh-CN/README.md)。
 
 代码结构：
 

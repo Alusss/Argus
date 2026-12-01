@@ -120,7 +120,7 @@ pub fn send(
 
 /// Send a small test message to every configured recipient.
 pub fn send_test(cfg: &Config) -> Result<()> {
-    let lang = cfg.general.language;
+    let lang = cfg.language();
     let (subject, html, text) = match lang {
         crate::config::Language::En => (
             format!("{} Argus test email", cfg.email.subject_prefix.trim()),
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn test_email_is_bilingual() {
         let mut cfg = cfg();
-        cfg.general.language = Language::Zh;
+        cfg.general.language = Some(Language::Zh);
         // Building the message is enough; no network in tests.
         let (subject, html, _) = (
             format!("{} Argus 测试邮件", cfg.email.subject_prefix.trim()),

@@ -431,6 +431,7 @@ mod tests {
                 start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
                 end: NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
                 label: "Dec 1".into(),
+                window: None,
             },
             hostname: "host".into(),
             distro: "Debian".into(),
@@ -441,8 +442,6 @@ mod tests {
             timezone: "UTC".into(),
             generated_at: chrono::Utc::now().with_timezone(&tz),
             language: Language::En,
-            days: vec![],
-            daily_points: vec![],
             timeline: Timeline::default(),
             expected_days: 1,
             data_days: 1,
@@ -491,7 +490,6 @@ mod tests {
                 },
                 ..Default::default()
             },
-            hourly: vec![],
         }
     }
 

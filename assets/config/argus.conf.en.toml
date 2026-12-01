@@ -2,149 +2,199 @@
 #  Argus - lightweight Linux server monitoring
 #  Configuration file (TOML)
 #
-#  Location : /etc/argus.conf
-#  Validate : argus check
-#  Apply    : systemctl restart argus
+#  Location: /etc/argus.conf
+#  Validate: argus check
+#  Apply:    systemctl restart argus
 #
-#  Every option lives in this single file. Values shown are the defaults
-#  unless the comment says otherwise. Lines starting with '#' are comments.
+#  Every option lives in this file. Unless stated otherwise, the value shown
+#  is the default. Each option documents a suggested value; lines starting
+#  with '#' are comments.
 # =============================================================================
 
-# Configuration schema version. Do not change unless instructed.
+# Configuration schema version. Do not change unless explicitly required.
+# Suggested: keep 1.
 config_version = 1
 
 [general]
-# Display name used in reports and emails.
+# Host name shown in reports.
 # Leave empty to use the system hostname.
-# Suggested: leave empty, or a short recognizable name such as "web-01".
+# Suggested: empty, or a short recognizable name such as "web-01".
 hostname = ""
 
 # IANA timezone used for report periods, schedules and log timestamps.
-# Suggested: "Asia/Shanghai" for China, "UTC" for cloud servers.
+# Suggested: "Asia/Shanghai" in mainland China, or "UTC" on cloud servers.
 timezone = "Asia/Shanghai"
 
-# Language for reports and emails. Allowed: "zh" (Chinese), "en" (English).
-# Suggested: the language you selected during installation.
-language = "en"
+# Language for reports and email. Allowed: "zh" (Simplified Chinese) or
+# "en" (English).
+# When omitted or left empty, Argus auto-detects: Simplified Chinese system
+# locales (zh_CN, zh_SG, zh-Hans) use Chinese; every other locale uses English.
+# Suggested: uncomment and set a value to force a language; otherwise leave it
+# commented out and follow the system locale.
+# language = "en"
 
-# Directory for samples, summaries, generated reports and runtime state.
+# Directory for raw samples, daily summaries, generated reports and state.
 # Must be writable by the argus service user.
 # Suggested: /var/lib/argus (default).
 data_dir = "/var/lib/argus"
 
 [logging]
-# Log file path. All levels are written here.
+# Log file path. Logs at every enabled level are written here.
 # Suggested: /var/log/argus.log (default).
 file = "/var/log/argus.log"
 
-# Minimum level: trace, debug, info, warn, error.
+# Minimum log level: trace, debug, info, warn, error.
 # Suggested: info. Use debug only while troubleshooting.
 level = "info"
 
-# Rotate the log when it reaches this size (MB).
+# Rotate the log file when it reaches this size in MB.
 # Suggested: 10. Range: 1-1024.
 max_size_mb = 10
 
-# Number of rotated log files to keep in <data_dir>/logs.
+# Number of rotated logs kept under <data_dir>/logs.
 # Suggested: 5. Range: 1-100.
 backups = 5
 
 [storage]
-# Sampling interval in seconds.
-# Suggested: 10. Range: 5-300. Lower values improve resolution but use more disk.
+# Base sampling tick in seconds. CPU, memory, load, PSI, disk throughput and
+# network rates are read at this cadence because they change quickly and need
+# fine resolution to capture peaks. Slower metrics use the groups below.
+# Suggested: 10 (balanced). Range: 5-300. 5 is more precise but costs more CPU,
+# IO and disk; 30 is lighter.
 sample_interval_secs = 10
 
-# Keep raw samples for this many days.
-# Suggested: 30. Range: 1-3650. Daily reports need at least 1 day.
+# Days to keep raw samples.
+# Suggested: 30. Range: 1-3650. Daily reports need at least one day.
 retention_days = 30
 
-# Maximum size of raw samples + daily summaries (MB). The oldest data is
-# removed first when either this limit or retention_days is reached,
-# whichever comes first. 0 = no size limit.
+# Maximum size of the data directory (raw samples, daily summaries, reports
+# and rotated logs) in MB. The oldest data is deleted when either this limit
+# or retention_days / report_retention_days is reached first. Under capacity
+# pressure old hourly reports are removed first, then other reports, then raw
+# samples. 0 disables the size limit.
 # Suggested: 1024 (1 GB). Range: 0 or 16-1048576.
 max_size_mb = 1024
 
-# Keep daily summaries for long-term reports (weekly/monthly/.../annual).
-# Summaries are small (roughly 3-6 KB per day).
+# Days to keep daily summaries. Weekly/monthly/quarterly/semi-annual/annual
+# reports depend on them.
+# Daily summaries are small (about 3-6 KB per day).
 # Suggested: 1825 (5 years). Range: 30-36500.
 summary_retention_days = 1825
 
-# Keep generated HTML reports for this many days.
+# Days to keep generated HTML reports.
 # Suggested: 90. Range: 1-3650.
 report_retention_days = 90
 
+[storage.granularity]
+# Refresh intervals in seconds for slow or expensive metric groups.
+# These values are cached between refreshes, which avoids rescanning /proc
+# and /sys on every base tick while keeping reports accurate.
+# Values are clamped to at least sample_interval_secs; 0 follows the base tick.
+# Suggested: keep the defaults; they balance accuracy, CPU, IO and storage.
+
+# Filesystem usage and inode scan interval.
+# Suggested: 60. Range: 0-86400.
+disk_usage_secs = 60
+
+# TCP/UDP connection counts (/proc/net/sockstat) interval.
+# Suggested: 30. Range: 0-86400.
+connections_secs = 30
+
+# Process count scan (walks /proc). This is the most expensive group.
+# Suggested: 60. Range: 0-86400.
+processes_secs = 60
+
+# File descriptors, entropy pool and conntrack interval.
+# Suggested: 60. Range: 0-86400.
+health_secs = 60
+
+# Temperature sensor scan interval.
+# Suggested: 60. Range: 0-86400.
+temperature_secs = 60
+
 [collect]
-# Optional collectors. Core CPU, memory, load, filesystem and network metrics
-# are always collected. Disable optional collectors to reduce overhead.
-pressure = true             # Linux PSI (/proc/pressure), kernel 4.20+
-temperature = true          # hwmon sensors, if available
-network_connections = true  # TCP socket counts from /proc/net/sockstat
-processes = true            # process counts from /proc
+# Optional metrics. Core CPU, memory, load, PSI, disk and network metrics are
+# always collected. Sampling frequency is controlled by storage.granularity;
+# disabling a group only removes that metric from reports.
+# Suggested: keep every option true.
+pressure = true             # Linux PSI pressure (/proc/pressure), kernel 4.20+
+temperature = true          # hwmon temperature sensors (when present)
+network_connections = true  # TCP connection counts (/proc/net/sockstat)
+processes = true            # process counts (/proc)
 file_descriptors = true     # system-wide file descriptor usage
 entropy = true              # kernel entropy pool
-conntrack = true            # conntrack entries, if available
-disk_io = true              # per-disk throughput from /proc/diskstats
+conntrack = true            # conntrack entries (when present)
+disk_io = true              # per-disk read/write throughput (/proc/diskstats)
 
-# Mount points excluded from filesystem usage collection. Shell-style
-# wildcards (* and ?) are supported.
-# Suggested: keep the defaults to skip virtual and container filesystems.
+# Mount points excluded from filesystem usage collection.
+# Shell-style wildcards (* and ?) are supported.
+# Suggested: keep the defaults to skip virtual filesystems and container mounts.
 mount_exclude = ["/snap/*", "/var/lib/docker/*", "/var/lib/containers/*", "/run/*", "/sys/*", "/proc/*", "/dev/*"]
 
-# Network interfaces excluded from collection. Loopback is always excluded.
+# Interfaces excluded from network collection. Loopback is always excluded.
 # Suggested: keep the defaults to skip container and virtual interfaces.
 interface_exclude = ["lo", "docker*", "veth*", "br-*", "virbr*", "cni*", "flannel*", "cali*", "tun*", "tap*"]
 
 [network]
-# Public and private bandwidth limits in Mbit/s. Used to calculate utilization
-# and bandwidth alerts. Set 0 when the limit is unknown.
-# Suggested: enter the values from your provider contract; 0 if unknown.
+# Public and private bandwidth caps in Mbit/s. Used for utilization and alerts.
+# Use 0 when unknown.
+# Suggested: match your provider contract; use 0 when unknown.
 public_uplink_mbps = 0
 public_downlink_mbps = 0
 private_uplink_mbps = 0
 private_downlink_mbps = 0
 
-# Interfaces counted as public or private. Empty lists enable automatic
-# classification by interface IP address (global unicast = public).
-# For cloud VMs whose NIC has only a private IP plus an elastic public IP,
-# list the NIC under public_interfaces explicitly.
-# Suggested: [] for auto-detection; ["eth0"] on single-NIC cloud servers.
+# Interfaces counted as public or private. Leave both empty to classify by
+# interface address (globally routable unicast addresses count as public).
+# On cloud servers with a private IP plus an elastic public IP, list the
+# interface explicitly under public_interfaces.
+# Suggested: [] for automatic detection; ["eth0"] for a single-NIC cloud VM.
 public_interfaces = []
 private_interfaces = []
 
 [email]
-# Enable email delivery. Reports are still generated and stored locally when
-# disabled.
-# Suggested: true after configuring the SMTP settings below.
+# Enable email delivery. When disabled, reports are still generated and kept
+# locally.
+# Suggested: true after completing the SMTP settings below.
 enabled = false
 
-# SMTP server hostname (no scheme, no path).
+# SMTP server hostname (no scheme or path).
 # Suggested: smtp.qq.com for QQ Mail, smtp.gmail.com for Gmail.
 smtp_host = ""
 
 # SMTP port. Common values: 465 (implicit TLS), 587 (STARTTLS), 25 (plain).
+# Suggested: 465 together with smtp_security = "tls".
 smtp_port = 465
 
-# Connection security: "tls" (implicit TLS, usually port 465),
-# "starttls" (usually port 587), or "none" (plain, trusted local relay only).
+# Connection security: "tls" (implicit TLS, usually 465), "starttls" (usually
+# 587), "none" (plain, trusted local relay only).
+# Suggested: tls.
 smtp_security = "tls"
 
-# SMTP username. Leave empty for an unauthenticated local relay.
+# SMTP username. May be empty for a local relay without authentication.
+# Suggested: the full mailbox address, for example "user@example.com".
 smtp_username = ""
 
 # SMTP password or app-specific token. Stored in this file; keep it readable
 # only by root and the argus group (mode 0640).
+# Suggested: an app-specific token from your mail provider, never the login
+# password.
 smtp_password = ""
 
-# Sender address. Must be accepted by the SMTP server.
+# Sender address. It must be allowed by the SMTP server.
+# Suggested: the same address as smtp_username.
 from = ""
 
 # Sender display name.
+# Suggested: "Argus".
 from_name = "Argus"
 
 # One or more recipient addresses.
+# Suggested: the operator mailbox; separate multiple addresses with commas.
 recipients = []
 
-# Subject prefix.
+# Email subject prefix.
+# Suggested: "[Argus]".
 subject_prefix = "[Argus]"
 
 # SMTP network timeout in seconds.
@@ -153,30 +203,38 @@ timeout_secs = 30
 
 # When Qiniu Kodo is enabled, send a short email with the report link instead
 # of the full HTML report.
+# Suggested: true; saves recipient bandwidth and mailbox space.
 link_only_with_kodo = true
 
-# If Kodo upload fails, fall back to sending the full HTML report by email.
+# Fall back to the full HTML email when the Kodo upload fails.
+# Suggested: true so a report is never lost.
 fallback_to_full_email = true
 
 [kodo]
 # Upload HTML reports to Qiniu Kodo and email a viewing link.
+# Suggested: true when you need long-term archiving or hit mailbox size limits.
 enabled = false
 
 # Qiniu API credentials.
+# Suggested: create them in the Qiniu key manager; never commit them to git.
 access_key = ""
 secret_key = ""
 
 # Bucket name.
+# Suggested: a dedicated bucket such as "my-argus-reports".
 bucket = ""
 
-# Public bucket domain or CDN domain, including https://.
+# Public or CDN domain bound to the bucket. Must start with https://.
 # Example: "https://cdn.example.com".
+# Suggested: a domain with a valid CDN binding.
 domain = ""
 
-# Qiniu upload endpoint. Use https://upload.qiniup.com for most regions.
+# Qiniu upload endpoint. Most regions use https://upload.qiniup.com.
+# Suggested: keep the default; adjust only for special regions.
 upload_host = "https://upload.qiniup.com"
 
-# Object key prefix inside the bucket.
+# Object key prefix (path inside the bucket).
+# Suggested: "argus/reports/".
 key_prefix = "argus/reports/"
 
 # Upload timeout in seconds.
@@ -184,54 +242,95 @@ key_prefix = "argus/reports/"
 timeout_secs = 30
 
 [alerts]
-# Thresholds used in report analysis. Values are percentages unless noted.
-# Suggested: tune to your workload; the defaults are conservative.
+# Alert thresholds used by report analysis. Percentages unless noted.
+# Suggested: tune to your workload; the defaults below fit most general
+# purpose servers.
+
+# CPU usage warning/critical thresholds.
+# Suggested: 85 / 95.
 cpu_warn_pct = 85.0
 cpu_critical_pct = 95.0
+
+# Memory usage warning/critical thresholds.
+# Suggested: 85 / 95.
 memory_warn_pct = 85.0
 memory_critical_pct = 95.0
+
+# Disk usage warning/critical thresholds.
+# Suggested: 80 / 90.
 disk_warn_pct = 80.0
 disk_critical_pct = 90.0
+
+# Public bandwidth utilization warning/critical thresholds (requires the
+# network caps above).
+# Suggested: 80 / 95.
 bandwidth_warn_pct = 80.0
 bandwidth_critical_pct = 95.0
+
+# Warning threshold for 1-minute load per core.
+# Suggested: 1.5.
 load_warn_per_core = 1.5
+
+# Temperature warning/critical thresholds in Celsius.
+# Suggested: 80 / 90.
 temperature_warn_c = 80.0
 temperature_critical_c = 90.0
 
 [reports]
-# If a report could not be sent at its scheduled time (server down, SMTP
-# failure), retry on startup only when it is at most this many hours late.
-# Suggested: 24. Range: 0-168.
+# If a report cannot be sent at its scheduled time (server down, SMTP failure),
+# deliver it after startup only when it is at most this many hours late.
+# Suggested: 24. Range: 0-168. 0 sends only within 5 minutes of the due time.
 catch_up_hours = 24
 
 # Report schedules. send_time is local time (HH:MM) on the first day after the
-# period ends. Disable any report type independently.
-# Suggested: daily + weekly + monthly + annual; enable the rest as needed.
+# period ends. The hourly report uses only the minute part, so "00:05" means
+# every hour at minute 5. Each report type is enabled independently.
+# Suggested: hourly + daily + weekly + monthly; enable the rest as needed.
 
+# Hourly: covers the previous full clock hour.
+# Suggested: enabled = true, send_time = "00:00" (minute 0 of every hour).
+[reports.hourly]
+enabled = true
+send_time = "00:00"
+
+# Daily: covers the previous day.
+# Suggested: enabled = true, send_time = "08:00".
 [reports.daily]
 enabled = true
 send_time = "08:00"
 
+# Weekly: covers the previous ISO week (Monday through Sunday).
+# Suggested: enabled = true, send_time = "08:00".
 [reports.weekly]
 enabled = true
 send_time = "08:00"
 
+# Semi-monthly: covers the 1st-15th or 16th-end of a month.
+# Suggested: enabled = false; enable when needed, send_time = "08:00".
 [reports.semimonthly]
 enabled = false
 send_time = "08:00"
 
+# Monthly: covers the previous calendar month.
+# Suggested: enabled = true, send_time = "08:00".
 [reports.monthly]
 enabled = true
 send_time = "08:00"
 
+# Quarterly: covers the previous calendar quarter.
+# Suggested: enabled = false; enable when needed, send_time = "08:00".
 [reports.quarterly]
 enabled = false
 send_time = "08:00"
 
+# Semi-annual: covers the previous calendar half-year.
+# Suggested: enabled = false; enable when needed, send_time = "08:00".
 [reports.semiannual]
 enabled = false
 send_time = "08:00"
 
+# Annual: covers the previous calendar year.
+# Suggested: enabled = false; enable for yearly archiving, send_time = "08:00".
 [reports.annual]
-enabled = true
+enabled = false
 send_time = "08:00"

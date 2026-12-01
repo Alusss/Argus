@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::config::{self, ensure_dirs, init_config, Config, Language};
@@ -99,13 +99,16 @@ pub enum Command {
     },
     /// Generate a report now
     Report {
-        /// daily, weekly, semimonthly, monthly, quarterly, semiannual or annual
+        /// hourly, daily, weekly, semimonthly, monthly, quarterly, semiannual or annual
         #[arg(long, default_value = "daily")]
         kind: String,
         /// Day inside the reporting period (YYYY-MM-DD, default: yesterday)
         #[arg(long)]
         date: Option<String>,
-        /// Exact period key (for example 2026-11 or 2026-W48)
+        /// Clock hour for hourly reports (0-23, default: the previous full hour)
+        #[arg(long)]
+        hour: Option<u32>,
+        /// Exact period key (for example 2026-11, 2026-W48 or 2026-12-01T07)
         #[arg(long)]
         period: Option<String>,
         /// Generate and store the report without sending email
@@ -163,9 +166,10 @@ pub fn main() -> Result<()> {
         Command::Report {
             kind,
             date,
+            hour,
             period,
             no_email,
-        } => run_report(&cli.config, &kind, date, period, no_email),
+        } => run_report(&cli.config, &kind, date, hour, period, no_email),
         Command::TestEmail { to } => run_test_email(&cli.config, to),
         Command::Status { json } => run_status(&cli.config, json),
         Command::Version => {
@@ -230,10 +234,24 @@ fn run_summary(config_path: &Path, date: Option<String>, all: bool, force: bool)
     Ok(())
 }
 
-fn resolve_period(kind: ReportKind, key: &str, lang: Language, today: NaiveDate) -> Result<Period> {
+fn resolve_period(
+    kind: ReportKind,
+    key: &str,
+    lang: Language,
+    today: NaiveDate,
+    tz: &chrono_tz::Tz,
+) -> Result<Period> {
+    if kind == ReportKind::Hourly {
+        let start =
+            chrono::NaiveDateTime::parse_from_str(key, "%Y-%m-%dT%H").with_context(|| {
+                format!("invalid hourly period key '{key}' (expected YYYY-MM-DDTHH)")
+            })?;
+        return ReportKind::period_at_hour(start.date(), start.hour(), tz, lang)
+            .with_context(|| format!("invalid hourly period key '{key}'"));
+    }
     for offset in 0..=1100 {
         let date = today - Duration::days(offset);
-        let period = kind.period_containing(date, lang);
+        let period = kind.period_containing(date, lang, tz);
         if period.key == key {
             return Ok(period);
         }
@@ -249,22 +267,40 @@ fn run_report(
     config_path: &Path,
     kind: &str,
     date: Option<String>,
+    hour: Option<u32>,
     period_key: Option<String>,
     no_email: bool,
 ) -> Result<()> {
     crate::logging::init_stderr(tracing::Level::WARN)?;
     let (cfg, store) = load_store(config_path)?;
     let kind = kind.parse::<ReportKind>()?;
-    let lang = cfg.general.language;
+    let lang = cfg.language();
+    let tz = cfg.tz()?;
     let now = local_now(&cfg)?;
     let period = if let Some(key) = period_key {
-        resolve_period(kind, &key, lang, now.date_naive())?
+        if hour.is_some() {
+            bail!("--hour cannot be combined with --period");
+        }
+        resolve_period(kind, &key, lang, now.date_naive(), &tz)?
+    } else if kind == ReportKind::Hourly {
+        let previous = now - Duration::hours(1);
+        let (date, hour) = match (date, hour) {
+            (Some(value), Some(hour)) => (parse_date(&value)?, hour),
+            (Some(_), None) => bail!("--date requires --hour for hourly reports"),
+            (None, Some(hour)) => (previous.date_naive(), hour),
+            (None, None) => (previous.date_naive(), previous.hour()),
+        };
+        ReportKind::period_at_hour(date, hour, &tz, lang)
+            .with_context(|| format!("invalid hour {hour} for {date}"))?
     } else {
+        if hour.is_some() {
+            bail!("--hour is only valid for hourly reports");
+        }
         let date = match date {
             Some(value) => parse_date(&value)?,
             None => now.date_naive() - Duration::days(1),
         };
-        kind.period_containing(date, lang)
+        kind.period_containing(date, lang, &tz)
     };
     let outcome = scheduler::generate_report(&cfg, &store, kind, period, now, !no_email)?;
     println!("Report:   {}", outcome.period.label);
@@ -358,9 +394,17 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             "config": config_path,
             "hostname": cfg.display_hostname(),
             "timezone": cfg.general.timezone,
-            "language": cfg.general.language.code(),
+            "language": cfg.language().code(),
+            "language_source": cfg.language_source(),
             "data_dir": cfg.data_dir(),
             "sample_interval_secs": cfg.storage.sample_interval_secs,
+            "granularity": {
+                "disk_usage_secs": cfg.storage.effective_secs(cfg.storage.granularity.disk_usage_secs),
+                "connections_secs": cfg.storage.effective_secs(cfg.storage.granularity.connections_secs),
+                "processes_secs": cfg.storage.effective_secs(cfg.storage.granularity.processes_secs),
+                "health_secs": cfg.storage.effective_secs(cfg.storage.granularity.health_secs),
+                "temperature_secs": cfg.storage.effective_secs(cfg.storage.granularity.temperature_secs),
+            },
             "retention_days": cfg.storage.retention_days,
             "quota_mb": cfg.storage.max_size_mb,
             "samples_bytes": usage.samples_bytes,
@@ -384,7 +428,11 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
     println!("Config:     {}", config_path.display());
     println!("Host:       {}", cfg.display_hostname());
     println!("Timezone:   {}", cfg.general.timezone);
-    println!("Language:   {}", cfg.general.language.label());
+    println!(
+        "Language:   {} ({})",
+        cfg.language().label(),
+        cfg.language_source()
+    );
     println!("Data:       {}", cfg.data_dir().display());
     println!(
         "Storage:    {} samples / {} summaries / {} reports / {} logs",
@@ -392,6 +440,20 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
         format_bytes(usage.summaries_bytes as f64),
         format_bytes(usage.reports_bytes as f64),
         format_bytes(usage.logs_bytes as f64)
+    );
+    println!(
+        "Sampling:   {}s base; disk {}s / conn {}s / proc {}s / health {}s / temp {}s",
+        cfg.storage.sample_interval_secs,
+        cfg.storage
+            .effective_secs(cfg.storage.granularity.disk_usage_secs),
+        cfg.storage
+            .effective_secs(cfg.storage.granularity.connections_secs),
+        cfg.storage
+            .effective_secs(cfg.storage.granularity.processes_secs),
+        cfg.storage
+            .effective_secs(cfg.storage.granularity.health_secs),
+        cfg.storage
+            .effective_secs(cfg.storage.granularity.temperature_secs)
     );
     println!(
         "Quota:      {} (retention {} days)",

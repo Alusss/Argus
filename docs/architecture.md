@@ -1,0 +1,125 @@
+# Architecture
+
+Argus is a single-binary Linux monitoring daemon. It uses synchronous threads,
+direct `/proc` and `/sys` parsing, and compact on-disk formats. There is no
+database, no async runtime and no C dependency.
+
+## Process model
+
+One process, two long-lived threads:
+
+| Thread | Responsibility |
+|---|---|
+| `collector` | Sleeps for `storage.sample_interval_secs`, collects one sample and appends it to the daily file. |
+| main | Handles signals, runs the scheduler every 30 seconds, flushes summaries on shutdown. |
+
+The daemon takes an exclusive `flock` on `<data_dir>/argus.lock`, so a second
+instance cannot write the same data directory. SIGTERM/SIGINT stop both threads
+cleanly.
+
+## Collection
+
+Core metrics are read from `/proc` and `/sys` on every base tick:
+
+- CPU time counters (`/proc/stat`), memory (`/proc/meminfo`), load
+  (`/proc/loadavg`), uptime, PSI (`/proc/pressure/*`).
+- Disk throughput (`/proc/diskstats`).
+- Interface counters (`/proc/net/dev`).
+
+Slow or expensive groups refresh on their own cadence and keep the last value
+between refreshes:
+
+| Group | Default | Source |
+|---|---|---|
+| Disk usage | 60s | `statvfs` + inode counters for each mount |
+| Connections | 30s | `/proc/net/sockstat` |
+| Processes | 60s | walk of `/proc/<pid>/stat` |
+| Health | 60s | file descriptors, entropy, conntrack |
+| Temperature | 60s | hwmon and thermal zones |
+
+This keeps peaks and rates accurate while avoiding a full `/proc` scan every
+10 seconds. See `storage.granularity` in the configuration reference.
+
+Network interfaces are classified as public or private from their addresses;
+explicit overrides in `[network]` always win. Traffic totals integrate
+per-second rates over the measured interval rather than differencing raw
+counters, so counter resets and missed ticks do not create false spikes.
+
+## Storage layout
+
+```
+<data_dir>/
+├── argus.lock             # exclusive daemon lock
+├── state.json             # install time, sent reports, last cleanup
+├── samples/
+│   └── YYYY-MM-DD.bin     # magic + length-prefixed MessagePack records
+├── summaries/
+│   └── YYYY-MM-DD.json    # compact daily summary
+├── reports/
+│   ├── hourly/YYYY-MM-DDTHH.html
+│   ├── daily/YYYY-MM-DD.html
+│   ├── weekly/YYYY-Www.html
+│   └── ...
+└── logs/                  # rotated logs when logging.file is elsewhere
+```
+
+Samples are appended and flushed once per tick. Writes use a temporary file plus
+rename for summaries, reports and state. A truncated tail record is ignored when
+reading, so a crash cannot corrupt earlier samples.
+
+Daily summaries are small (about 3-6 KB). They carry the 24-hour profile used by
+daily reports and survive raw-sample expiry; weekly and longer reports depend on
+them.
+
+## Report pipeline
+
+1. The scheduler computes the latest due time for each enabled report.
+2. A period is built in the configured timezone. Hourly reports cover the
+   previous full clock hour and keep an exact `(start, end)` timestamp window;
+   longer reports cover completed local days.
+3. Data is loaded:
+   - Hourly: raw samples inside the window, summarized on the fly.
+   - Daily and longer: daily summaries (daily additionally uses the 24-hour
+     profile).
+4. `aggregate` merges metrics, peaks, alerts, mounts, interfaces and traffic.
+5. `charts` renders compact PNGs. Hourly reports use three charts
+   (CPU, memory, network) at 720×230; other reports use the full set at 960×320.
+6. `html` renders a self-contained document. Email attachments use CID images;
+   the hosted copy embeds data URIs.
+7. The report is stored under `reports/<kind>/<key>.html`.
+8. If Kodo is enabled the HTML is uploaded and, depending on
+   `email.link_only_with_kodo`, the email contains either a link or the full
+   report. Failed uploads fall back to full email when configured.
+9. Delivery success is recorded in `state.json`. Failures retry with exponential
+   backoff capped at one hour; periods with no samples are marked `empty` and
+   are not retried.
+
+Reports whose period began before `installed_at` are skipped. `catch_up_hours`
+controls how late a missed report may still be delivered after a restart.
+
+## Language
+
+`general.language` is optional. An explicit `zh` or `en` always wins. When it is
+absent, the daemon checks `LC_ALL`, `LC_MESSAGES`, `LANG`, `/etc/locale.conf` and
+`/etc/default/locale`. Simplified Chinese locales (`zh_CN`, `zh_SG`, `zh-Hans`)
+use Chinese; every other locale uses English.
+
+## Retention and quota
+
+Cleanup runs at startup and every six hours:
+
+1. Delete samples older than `retention_days` only when a summary exists.
+2. Delete summaries older than `summary_retention_days`.
+3. Delete reports older than `report_retention_days`.
+4. If the data directory exceeds `max_size_mb`, delete the oldest hourly reports
+   first, then other reports, then old samples, then old summaries.
+
+Logs are rotated at `logging.max_size_mb` and limited to `logging.backups`.
+
+## Why these choices
+
+- Direct parsing avoids a metric library and its dependency surface.
+- Synchronous threads are enough for a 10-second cadence and keep memory low.
+- Length-prefixed MessagePack is compact and tolerant of partial tails.
+- Daily summaries decouple long-term reports from raw-sample retention.
+- Rendered HTML is self-contained, so email and hosting need no side assets.

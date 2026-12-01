@@ -114,7 +114,9 @@ impl Default for Config {
 pub struct GeneralConfig {
     pub hostname: String,
     pub timezone: String,
-    pub language: Language,
+    /// `None` means "auto": Simplified Chinese system locales use Chinese,
+    /// every other locale uses English.
+    pub language: Option<Language>,
     pub data_dir: PathBuf,
 }
 
@@ -123,7 +125,7 @@ impl Default for GeneralConfig {
         Self {
             hostname: String::new(),
             timezone: "Asia/Shanghai".to_string(),
-            language: Language::En,
+            language: None,
             data_dir: PathBuf::from("/var/lib/argus"),
         }
     }
@@ -157,6 +159,50 @@ pub struct StorageConfig {
     pub max_size_mb: u64,
     pub summary_retention_days: u64,
     pub report_retention_days: u64,
+    pub granularity: GranularityConfig,
+}
+
+/// Refresh cadence for metrics that are expensive or change slowly.
+///
+/// CPU, memory, load, pressure, disk I/O and network rates always use
+/// `storage.sample_interval_secs`. Values here are clamped to at least that
+/// base tick; 0 means "follow the base tick".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GranularityConfig {
+    /// statvfs/inode scan for every mount.
+    pub disk_usage_secs: u64,
+    /// TCP/UDP socket counts from /proc/net/sockstat.
+    pub connections_secs: u64,
+    /// Process scan across /proc.
+    pub processes_secs: u64,
+    /// File descriptors, entropy and conntrack counters.
+    pub health_secs: u64,
+    /// hwmon/thermal temperature scan.
+    pub temperature_secs: u64,
+}
+
+impl Default for GranularityConfig {
+    fn default() -> Self {
+        Self {
+            disk_usage_secs: 60,
+            connections_secs: 30,
+            processes_secs: 60,
+            health_secs: 60,
+            temperature_secs: 60,
+        }
+    }
+}
+
+impl StorageConfig {
+    /// Effective refresh interval for a grouped metric.
+    pub fn effective_secs(&self, configured: u64) -> u64 {
+        if configured == 0 {
+            self.sample_interval_secs
+        } else {
+            configured.max(self.sample_interval_secs)
+        }
+    }
 }
 
 impl Default for StorageConfig {
@@ -167,6 +213,7 @@ impl Default for StorageConfig {
             max_size_mb: 1024,
             summary_retention_days: 1825,
             report_retention_days: 90,
+            granularity: GranularityConfig::default(),
         }
     }
 }
@@ -376,6 +423,7 @@ impl Default for AlertsConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ReportsConfig {
     pub catch_up_hours: u64,
+    pub hourly: ReportSchedule,
     pub daily: ReportSchedule,
     pub weekly: ReportSchedule,
     pub semimonthly: ReportSchedule,
@@ -389,6 +437,10 @@ impl Default for ReportsConfig {
     fn default() -> Self {
         Self {
             catch_up_hours: 24,
+            hourly: ReportSchedule {
+                enabled: true,
+                send_time: "00:00".into(),
+            },
             daily: ReportSchedule {
                 enabled: true,
                 send_time: "08:00".into(),
@@ -414,7 +466,7 @@ impl Default for ReportsConfig {
                 send_time: "08:00".into(),
             },
             annual: ReportSchedule {
-                enabled: true,
+                enabled: false,
                 send_time: "08:00".into(),
             },
         }
@@ -480,6 +532,21 @@ impl Config {
             .with_context(|| format!("invalid timezone '{}'", self.general.timezone))
     }
 
+    /// Report language: an explicit config value always wins; otherwise the
+    /// system locale decides, with English as the safe default.
+    pub fn language(&self) -> Language {
+        self.general.language.unwrap_or_else(system_language)
+    }
+
+    /// Where the effective report language comes from, for status output.
+    pub fn language_source(&self) -> &'static str {
+        if self.general.language.is_some() {
+            "config"
+        } else {
+            "system"
+        }
+    }
+
     pub fn display_hostname(&self) -> String {
         let configured = self.general.hostname.trim();
         if !configured.is_empty() {
@@ -518,6 +585,7 @@ impl Config {
 
     pub fn report_schedule(&self, kind: crate::report::ReportKind) -> &ReportSchedule {
         match kind {
+            crate::report::ReportKind::Hourly => &self.reports.hourly,
             crate::report::ReportKind::Daily => &self.reports.daily,
             crate::report::ReportKind::Weekly => &self.reports.weekly,
             crate::report::ReportKind::Semimonthly => &self.reports.semimonthly,
@@ -525,6 +593,19 @@ impl Config {
             crate::report::ReportKind::Quarterly => &self.reports.quarterly,
             crate::report::ReportKind::Semiannual => &self.reports.semiannual,
             crate::report::ReportKind::Annual => &self.reports.annual,
+        }
+    }
+
+    pub fn report_schedule_mut(&mut self, kind: crate::report::ReportKind) -> &mut ReportSchedule {
+        match kind {
+            crate::report::ReportKind::Hourly => &mut self.reports.hourly,
+            crate::report::ReportKind::Daily => &mut self.reports.daily,
+            crate::report::ReportKind::Weekly => &mut self.reports.weekly,
+            crate::report::ReportKind::Semimonthly => &mut self.reports.semimonthly,
+            crate::report::ReportKind::Monthly => &mut self.reports.monthly,
+            crate::report::ReportKind::Quarterly => &mut self.reports.quarterly,
+            crate::report::ReportKind::Semiannual => &mut self.reports.semiannual,
+            crate::report::ReportKind::Annual => &mut self.reports.annual,
         }
     }
 
@@ -573,6 +654,18 @@ impl Config {
         }
         if !(1..=3650).contains(&self.storage.report_retention_days) {
             bail!("storage.report_retention_days must be between 1 and 3650");
+        }
+        let g = &self.storage.granularity;
+        for (name, value) in [
+            ("storage.granularity.disk_usage_secs", g.disk_usage_secs),
+            ("storage.granularity.connections_secs", g.connections_secs),
+            ("storage.granularity.processes_secs", g.processes_secs),
+            ("storage.granularity.health_secs", g.health_secs),
+            ("storage.granularity.temperature_secs", g.temperature_secs),
+        ] {
+            if value > 86_400 {
+                bail!("{name} must not exceed 86400 (24 hours)");
+            }
         }
         for (name, value) in [
             (
@@ -719,6 +812,45 @@ impl Config {
             if self.email.enabled { "on" } else { "off" },
             if self.kodo.enabled { "on" } else { "off" },
         )
+    }
+}
+
+/// Report language inferred from the environment when `general.language` is
+/// not set. Only Simplified Chinese locales map to Chinese; everything else
+/// maps to English.
+pub fn system_language() -> Language {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.trim().is_empty() {
+                return language_from_locale(&value);
+            }
+        }
+    }
+    // systemd services often run without the interactive environment; the
+    // system locale is still recorded here.
+    for path in ["/etc/locale.conf", "/etc/default/locale"] {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines() {
+            if let Some(value) = line.trim().strip_prefix("LANG=") {
+                return language_from_locale(value);
+            }
+        }
+    }
+    Language::En
+}
+
+fn language_from_locale(locale: &str) -> Language {
+    let lower = locale.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("zh") else {
+        return Language::En;
+    };
+    let rest = rest.trim_start_matches(['_', '-', '.']);
+    if rest.starts_with("cn") || rest.starts_with("sg") || rest.starts_with("hans") {
+        Language::Zh
+    } else {
+        Language::En
     }
 }
 
@@ -902,8 +1034,10 @@ mod tests {
     fn both_templates_parse_and_have_identical_keys() {
         let en = Config::from_toml(TEMPLATE_EN).expect("en template");
         let zh = Config::from_toml(TEMPLATE_ZH).expect("zh template");
-        assert_eq!(en.general.language, Language::En);
-        assert_eq!(zh.general.language, Language::Zh);
+        assert!(en.general.language.is_none());
+        assert!(zh.general.language.is_none());
+        assert!(TEMPLATE_EN.contains("Configuration file"));
+        assert!(TEMPLATE_ZH.contains("配置文件"));
         assert!(!en.email.enabled);
         let mut en_keys = BTreeSet::new();
         let mut zh_keys = BTreeSet::new();
@@ -926,6 +1060,34 @@ mod tests {
             assert!(template.contains("smtp_password"));
             assert!(template.contains("max_size_mb"));
         }
+    }
+
+    #[test]
+    fn simplified_chinese_locales_map_to_chinese() {
+        for locale in ["zh_CN.UTF-8", "zh-CN", "zh_Hans_CN.UTF-8", "zh_SG.utf8"] {
+            assert_eq!(language_from_locale(locale), Language::Zh, "{locale}");
+        }
+        for locale in [
+            "en_US.UTF-8",
+            "zh_TW.UTF-8",
+            "zh_HK",
+            "zh_Hant_TW",
+            "C",
+            "POSIX",
+            "de_DE.UTF-8",
+            "",
+        ] {
+            assert_eq!(language_from_locale(locale), Language::En, "{locale}");
+        }
+    }
+
+    #[test]
+    fn configured_language_wins_over_locale() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.language_source(), "system");
+        cfg.general.language = Some(Language::Zh);
+        assert_eq!(cfg.language(), Language::Zh);
+        assert_eq!(cfg.language_source(), "config");
     }
 
     #[test]

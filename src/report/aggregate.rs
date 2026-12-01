@@ -1,13 +1,14 @@
 //! Aggregate daily summaries into a report data set.
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::config::{Config, Language};
 use crate::report::{Period, ReportKind};
+use crate::sample::Sample;
 use crate::summary::{
     hourly_profile, AlertMetric, AlertSummary, CpuBreakdown, DailySummary, DiskIoSummary,
-    HourlyPoint, IfaceSummary, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
+    IfaceSummary, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
 };
 use crate::util::{format_bitrate, format_bytes};
 
@@ -64,8 +65,6 @@ pub struct ReportData {
     pub timezone: String,
     pub generated_at: DateTime<Tz>,
     pub language: Language,
-    pub days: Vec<DailySummary>,
-    pub daily_points: Vec<DailyPoint>,
     pub timeline: Timeline,
     pub expected_days: usize,
     pub data_days: usize,
@@ -87,7 +86,6 @@ pub struct ReportData {
     pub temp: Option<MetricSummary>,
     pub alerts: AlertSummary,
     pub peaks: Peaks,
-    pub hourly: Vec<HourlyPoint>,
 }
 
 impl ReportData {
@@ -373,23 +371,25 @@ pub fn build(
         merge_peak(&mut peaks.disk_usage, &day.peaks.disk_usage);
         merge_peak(&mut peaks.temperature, &day.peaks.temperature);
 
-        if let Ok(date) = NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") {
-            daily_points.push(DailyPoint {
-                date,
-                label: date.format("%m-%d").to_string(),
-                cpu_avg: day.cpu.avg,
-                cpu_max: day.cpu.max,
-                mem_avg: day.mem.avg,
-                mem_max: day.mem.max,
-                load_avg: day.load.avg1,
-                public_rx_total: day.public.rx_total,
-                public_tx_total: day.public.tx_total,
-                private_rx_total: day.private.rx_total,
-                private_tx_total: day.private.tx_total,
-                disk_max: day.peaks.disk_usage.value,
-                temp_avg: day.temp.as_ref().map(|t| t.avg),
-                coverage: day.coverage_pct,
-            });
+        if kind != ReportKind::Daily && kind != ReportKind::Hourly {
+            if let Ok(date) = NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") {
+                daily_points.push(DailyPoint {
+                    date,
+                    label: date.format("%m-%d").to_string(),
+                    cpu_avg: day.cpu.avg,
+                    cpu_max: day.cpu.max,
+                    mem_avg: day.mem.avg,
+                    mem_max: day.mem.max,
+                    load_avg: day.load.avg1,
+                    public_rx_total: day.public.rx_total,
+                    public_tx_total: day.public.tx_total,
+                    private_rx_total: day.private.rx_total,
+                    private_tx_total: day.private.tx_total,
+                    disk_max: day.peaks.disk_usage.value,
+                    temp_avg: day.temp.as_ref().map(|t| t.avg),
+                    coverage: day.coverage_pct,
+                });
+            }
         }
     }
 
@@ -415,8 +415,11 @@ pub fn build(
     let mut net_list: Vec<IfaceSummary> = nets.into_values().collect();
     net_list.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let hourly = hourly_profile(&days);
-    let timeline = build_timeline(kind, &daily_points, &hourly);
+    let timeline = match kind {
+        ReportKind::Daily => build_daily_timeline(&days),
+        ReportKind::Hourly => Timeline::default(),
+        _ => build_period_timeline(&daily_points),
+    };
 
     let last_day = days.iter().rev().find(|d| d.samples > 0);
     let system = crate::collector::system::read_system_info(
@@ -437,9 +440,7 @@ pub fn build(
         mem_total_bytes,
         timezone: cfg.general.timezone.clone(),
         generated_at,
-        language: cfg.general.language,
-        days,
-        daily_points,
+        language: cfg.language(),
         timeline,
         expected_days,
         data_days,
@@ -478,32 +479,166 @@ pub fn build(
         temp: temp.seen.then(|| temp.finish()),
         alerts,
         peaks,
-        hourly,
     }
 }
 
-fn build_timeline(kind: ReportKind, daily: &[DailyPoint], hourly: &[HourlyPoint]) -> Timeline {
+/// Build an hourly report from raw samples inside `period.window`.
+pub fn build_hourly(
+    cfg: &Config,
+    period: Period,
+    summary: DailySummary,
+    samples: &[Sample],
+    generated_at: DateTime<Tz>,
+) -> ReportData {
+    let mut data = build(cfg, ReportKind::Hourly, period, vec![summary], generated_at);
+    data.timeline = hourly_timeline(cfg, &data.period, samples);
+    data
+}
+
+const HOURLY_BUCKETS: usize = 12;
+
+#[derive(Default, Clone, Copy)]
+struct BucketAcc {
+    cpu_sum: f64,
+    cpu_max: f64,
+    mem_sum: f64,
+    mem_max: f64,
+    load_sum: f64,
+    rx_sum: f64,
+    tx_sum: f64,
+    disk_max: f64,
+    samples: u32,
+    temp_sum: f64,
+    temp_samples: u32,
+    tcp_sum: f64,
+    tcp_samples: u32,
+    proc_sum: f64,
+    proc_samples: u32,
+}
+
+impl BucketAcc {
+    fn add(&mut self, sample: &Sample) {
+        let cpu = sample.cpu.usage_pct as f64;
+        let mem = sample.mem_usage_pct();
+        self.cpu_sum += cpu;
+        self.cpu_max = self.cpu_max.max(cpu);
+        self.mem_sum += mem;
+        self.mem_max = self.mem_max.max(mem);
+        self.load_sum += sample.load.load1 as f64;
+        self.rx_sum += sample.net_totals.public_rx_bps;
+        self.tx_sum += sample.net_totals.public_tx_bps;
+        self.disk_max = self.disk_max.max(sample.max_disk_usage_pct());
+        self.samples += 1;
+        if let Some(temp) = sample.temp_max_c {
+            self.temp_sum += temp as f64;
+            self.temp_samples += 1;
+        }
+        if let Some(sockstat) = &sample.sockstat {
+            self.tcp_sum += sockstat.tcp_inuse as f64;
+            self.tcp_samples += 1;
+        }
+        if let Some(procs) = &sample.procs {
+            self.proc_sum += procs.total as f64;
+            self.proc_samples += 1;
+        }
+    }
+
+    fn avg(sum: f64, count: u32) -> f64 {
+        if count == 0 {
+            0.0
+        } else {
+            sum / count as f64
+        }
+    }
+
+    fn avg_opt(sum: f64, count: u32) -> Option<f64> {
+        (count > 0).then(|| sum / count as f64)
+    }
+}
+
+fn hourly_timeline(cfg: &Config, period: &Period, samples: &[Sample]) -> Timeline {
+    let Some((start, end)) = period.window else {
+        return Timeline::default();
+    };
+    let span = (end - start).max(1);
+    let bucket_secs = span as f64 / HOURLY_BUCKETS as f64;
+    let mut buckets = vec![BucketAcc::default(); HOURLY_BUCKETS];
+    for sample in samples {
+        if sample.ts < start || sample.ts >= end {
+            continue;
+        }
+        let index =
+            (((sample.ts - start) as f64 / bucket_secs).floor() as usize).min(HOURLY_BUCKETS - 1);
+        buckets[index].add(sample);
+    }
+
+    let tz = cfg.tz().unwrap_or(Tz::UTC);
+    let mut timeline = Timeline::default();
+    for (index, bucket) in buckets.iter().enumerate() {
+        let ts = start + (bucket_secs * index as f64) as i64;
+        let label = DateTime::<Utc>::from_timestamp(ts, 0)
+            .map(|dt| dt.with_timezone(&tz).format("%H:%M").to_string())
+            .unwrap_or_default();
+        timeline.labels.push(label);
+        timeline
+            .cpu_avg
+            .push(BucketAcc::avg(bucket.cpu_sum, bucket.samples));
+        timeline.cpu_max.push(bucket.cpu_max);
+        timeline
+            .mem_avg
+            .push(BucketAcc::avg(bucket.mem_sum, bucket.samples));
+        timeline.mem_max.push(bucket.mem_max);
+        timeline
+            .load
+            .push(BucketAcc::avg(bucket.load_sum, bucket.samples));
+        timeline
+            .rx
+            .push(BucketAcc::avg(bucket.rx_sum, bucket.samples));
+        timeline
+            .tx
+            .push(BucketAcc::avg(bucket.tx_sum, bucket.samples));
+        timeline.disk_max.push(bucket.disk_max);
+        timeline
+            .temp
+            .push(BucketAcc::avg_opt(bucket.temp_sum, bucket.temp_samples));
+        timeline
+            .tcp
+            .push(BucketAcc::avg_opt(bucket.tcp_sum, bucket.tcp_samples));
+        timeline
+            .procs
+            .push(BucketAcc::avg_opt(bucket.proc_sum, bucket.proc_samples));
+    }
+    timeline
+}
+
+fn build_daily_timeline(days: &[DailySummary]) -> Timeline {
+    let hourly = hourly_profile(days);
     let mut t = Timeline::default();
-    if kind == ReportKind::Daily {
-        if !hourly.iter().any(|p| p.cpu.is_some()) {
-            return t;
-        }
-        for point in hourly {
-            t.labels.push(format!("{:02}:00", point.hour));
-            t.cpu_avg.push(point.cpu.unwrap_or(0.0));
-            t.cpu_max.push(point.cpu.unwrap_or(0.0));
-            t.mem_avg.push(point.mem.unwrap_or(0.0));
-            t.mem_max.push(point.mem.unwrap_or(0.0));
-            t.load.push(point.load.unwrap_or(0.0));
-            t.rx.push(point.public_rx.unwrap_or(0.0));
-            t.tx.push(point.public_tx.unwrap_or(0.0));
-            t.disk_max.push(0.0);
-            t.temp.push(point.temp);
-            t.tcp.push(point.tcp);
-            t.procs.push(point.procs);
-        }
+    if !hourly.iter().any(|p| p.cpu.is_some()) {
         return t;
     }
+    for point in &hourly {
+        if point.cpu.is_none() {
+            continue;
+        }
+        t.labels.push(format!("{:02}:00", point.hour));
+        t.cpu_avg.push(point.cpu.unwrap_or(0.0));
+        t.cpu_max.push(point.cpu.unwrap_or(0.0));
+        t.mem_avg.push(point.mem.unwrap_or(0.0));
+        t.mem_max.push(point.mem.unwrap_or(0.0));
+        t.load.push(point.load.unwrap_or(0.0));
+        t.rx.push(point.public_rx.unwrap_or(0.0));
+        t.tx.push(point.public_tx.unwrap_or(0.0));
+        t.disk_max.push(0.0);
+        t.temp.push(point.temp);
+        t.tcp.push(point.tcp);
+        t.procs.push(point.procs);
+    }
+    t
+}
+
+fn build_period_timeline(daily: &[DailyPoint]) -> Timeline {
+    let mut t = Timeline::default();
     for point in daily {
         t.labels.push(point.label.clone());
         t.cpu_avg.push(point.cpu_avg);
@@ -551,8 +686,8 @@ mod tests {
     use crate::report::{Period, ReportKind};
     use crate::sample::IfaceKind;
     use crate::summary::{
-        AlertMetric, CpuBreakdown, DailySummary, DiskIoSummary, LoadSummary, MetricSummary,
-        MountSummary, PeakValue, Peaks, TrafficSummary,
+        AlertMetric, CpuBreakdown, DailySummary, DiskIoSummary, HourlyPoint, LoadSummary,
+        MetricSummary, MountSummary, PeakValue, Peaks, TrafficSummary,
     };
 
     fn metric(avg: f64, max: f64) -> MetricSummary {
@@ -664,6 +799,7 @@ mod tests {
             start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
             end: NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
             label: "Dec 1, 2026".into(),
+            window: None,
         }
     }
 
@@ -699,7 +835,7 @@ mod tests {
             vec![day("2026-11-30", 100, 20.0), day("2026-12-01", 100, 30.0)],
             chrono::Utc::now().with_timezone(&tz),
         );
-        assert_eq!(data.days.len(), 1);
+        assert_eq!(data.data_days, 1);
         assert!((data.cpu.avg - 30.0).abs() < 0.01);
     }
 
@@ -721,17 +857,49 @@ mod tests {
 
     #[test]
     fn timeline_uses_hours_for_daily_reports() {
-        let t = build_timeline(
-            ReportKind::Daily,
-            &[],
-            &[HourlyPoint {
-                hour: 3,
-                cpu: Some(10.0),
-                ..Default::default()
-            }],
-        );
+        let mut day = DailySummary::empty("2026-12-01");
+        day.samples = 1;
+        day.hourly = vec![HourlyPoint {
+            hour: 3,
+            cpu: Some(10.0),
+            ..Default::default()
+        }];
+        let t = build_daily_timeline(&[day]);
         assert_eq!(t.labels, vec!["03:00"]);
         assert_eq!(t.cpu_avg, vec![10.0]);
+    }
+
+    #[test]
+    fn hourly_timeline_uses_five_minute_buckets() {
+        let cfg = Config::default();
+        let tz = cfg.tz().unwrap();
+        let due = crate::report::local_datetime(
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            &tz,
+        )
+        .unwrap();
+        let period = ReportKind::Hourly.period_for(due, Language::En);
+        let start = period.window.unwrap().0;
+        let samples: Vec<Sample> = [0i64, 4, 5, 59]
+            .into_iter()
+            .map(|minute| {
+                let mut sample = Sample {
+                    ts: start + minute * 60,
+                    interval_ms: 10_000,
+                    ..Default::default()
+                };
+                sample.cpu.usage_pct = minute as f32;
+                sample
+            })
+            .collect();
+        let timeline = hourly_timeline(&cfg, &period, &samples);
+        assert_eq!(timeline.labels.len(), 12);
+        assert_eq!(timeline.labels[0], "08:00");
+        assert_eq!(timeline.labels[1], "08:05");
+        assert_eq!(timeline.cpu_avg[0], 2.0);
+        assert_eq!(timeline.cpu_avg[1], 5.0);
+        assert_eq!(timeline.cpu_avg[11], 59.0);
     }
 
     #[test]
