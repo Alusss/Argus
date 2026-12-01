@@ -14,10 +14,11 @@ use crate::util::sanitize_key_segment;
 type HmacSha1 = Hmac<Sha1>;
 
 fn urlsafe_b64(data: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
+    base64::engine::general_purpose::URL_SAFE.encode(data)
 }
 
-/// Build the upload token: `access_key:urlsafe_base64(hmac_sha1(secret, policy))`.
+/// Build the upload token:
+/// `access_key:urlsafe_base64(hmac_sha1(secret, policy)):urlsafe_base64(policy)`.
 pub fn upload_token(
     access_key: &str,
     secret_key: &str,
@@ -28,13 +29,12 @@ pub fn upload_token(
     let policy = serde_json::json!({
         "scope": format!("{bucket}:{key}"),
         "deadline": deadline,
-        "insertOnly": 0,
     });
     let encoded_policy = urlsafe_b64(policy.to_string().as_bytes());
     let mut mac = HmacSha1::new_from_slice(secret_key.as_bytes()).expect("HMAC accepts any key");
     mac.update(encoded_policy.as_bytes());
     let signature = mac.finalize().into_bytes();
-    format!("{access_key}:{}", urlsafe_b64(&signature))
+    format!("{access_key}:{}:{encoded_policy}", urlsafe_b64(&signature))
 }
 
 /// Deterministic object key for a report.
@@ -206,10 +206,16 @@ mod tests {
     #[test]
     fn token_has_expected_shape() {
         let token = upload_token("AK", "SK", "bucket", "key", 1_800_000_000);
-        assert!(token.starts_with("AK:"));
-        let sig = token.trim_start_matches("AK:");
-        assert!(!sig.is_empty());
-        assert!(!sig.contains('+') && !sig.contains('/') && !sig.contains('='));
+        let parts: Vec<&str> = token.split(':').collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], "AK");
+        assert!(!parts[1].is_empty());
+        let policy = base64::engine::general_purpose::URL_SAFE
+            .decode(parts[2])
+            .unwrap();
+        let policy: serde_json::Value = serde_json::from_slice(&policy).unwrap();
+        assert_eq!(policy["scope"], "bucket:key");
+        assert_eq!(policy["deadline"], 1_800_000_000u64);
     }
 
     #[test]
