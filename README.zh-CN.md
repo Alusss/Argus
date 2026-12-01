@@ -54,7 +54,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --lang en
 # 中文默认值，无提示
 curl -fsSL .../install.sh | sudo bash -s -- --lang zh
 # 固定版本
-curl -fsSL .../install.sh | sudo bash -s -- --version v0.1.0
+curl -fsSL .../install.sh | sudo bash -s -- --version vX.Y.Z
 ```
 
 ### 手动安装

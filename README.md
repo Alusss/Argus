@@ -59,7 +59,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --lang en
 # Chinese defaults, no prompts
 curl -fsSL .../install.sh | sudo bash -s -- --lang zh
 # Pin a release
-curl -fsSL .../install.sh | sudo bash -s -- --version v0.1.0
+curl -fsSL .../install.sh | sudo bash -s -- --version vX.Y.Z
 ```
 
 ### Manual
