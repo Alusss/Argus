@@ -84,8 +84,10 @@ pub fn format_duration(seconds: f64) -> String {
         format!("{days}d {hours}h")
     } else if hours > 0 {
         format!("{hours}h {minutes}m")
-    } else {
+    } else if minutes > 0 {
         format!("{minutes}m")
+    } else {
+        format!("{total}s")
     }
 }
 
@@ -150,6 +152,8 @@ mod tests {
         assert_eq!(format_bytes(512.0), "512 B");
         assert_eq!(format_bitrate(1_500_000.0), "1.50 Mbps");
         assert_eq!(format_duration(3660.0), "1h 1m");
+        assert_eq!(format_duration(42.0), "42s");
+        assert_eq!(format_duration(0.0), "0s");
     }
 
     #[test]

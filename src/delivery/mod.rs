@@ -23,13 +23,23 @@ pub fn prepare_email(
     charts: &[Chart],
     hosted_url: Option<&str>,
 ) -> PreparedEmail {
-    let subject = format!(
-        "{} {} {} · {}",
-        cfg.email.subject_prefix.trim(),
-        data.hostname,
-        data.kind.label(data.language),
-        data.period.label
-    );
+    let prefix = cfg.email.subject_prefix.trim();
+    let subject = if prefix.is_empty() {
+        format!(
+            "{} {} · {}",
+            data.hostname,
+            data.kind.label(data.language),
+            data.period.label
+        )
+    } else {
+        format!(
+            "{} {} {} · {}",
+            prefix,
+            data.hostname,
+            data.kind.label(data.language),
+            data.period.label
+        )
+    };
     let text = render_text(data, cfg);
     if let Some(url) = hosted_url {
         if cfg.email.link_only_with_kodo {

@@ -320,7 +320,7 @@ pub fn analyze(data: &ReportData, cfg: &Config) -> Vec<Insight> {
     let critical_secs = data.alerts.total_critical_secs();
     if warn_secs > 0 || critical_secs > 0 {
         let level = if critical_secs > 0 {
-            InsightLevel::Warn
+            InsightLevel::Critical
         } else {
             InsightLevel::Info
         };
