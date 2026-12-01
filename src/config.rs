@@ -1,0 +1,1014 @@
+//! Configuration schema, validation, template generation and safe editing.
+
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use chrono::NaiveTime;
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_VERSION: u32 = 1;
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/argus.conf";
+
+const TEMPLATE_EN: &str = include_str!("../assets/config/argus.conf.en.toml");
+const TEMPLATE_ZH: &str = include_str!("../assets/config/argus.conf.zh.toml");
+
+/// Report/content language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Zh,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::En => "en",
+            Language::Zh => "zh",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Language::En => "English",
+            Language::Zh => "中文",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "en_us" | "english" => Ok(Language::En),
+            "zh" | "zh-cn" | "zh_cn" | "chinese" | "cn" => Ok(Language::Zh),
+            other => bail!("unsupported language '{other}' (expected zh or en)"),
+        }
+    }
+}
+
+impl fmt::Display for Language {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// SMTP connection security.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpSecurity {
+    #[default]
+    Tls,
+    Starttls,
+    None,
+}
+
+impl SmtpSecurity {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tls" | "ssl" | "smtps" => Ok(SmtpSecurity::Tls),
+            "starttls" | "start-tls" => Ok(SmtpSecurity::Starttls),
+            "none" | "plain" | "insecure" => Ok(SmtpSecurity::None),
+            other => bail!("unsupported smtp_security '{other}' (expected tls, starttls or none)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub config_version: u32,
+    pub general: GeneralConfig,
+    pub logging: LoggingConfig,
+    pub storage: StorageConfig,
+    pub collect: CollectConfig,
+    pub network: NetworkConfig,
+    pub email: EmailConfig,
+    pub kodo: KodoConfig,
+    pub alerts: AlertsConfig,
+    pub reports: ReportsConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            config_version: CONFIG_VERSION,
+            general: GeneralConfig::default(),
+            logging: LoggingConfig::default(),
+            storage: StorageConfig::default(),
+            collect: CollectConfig::default(),
+            network: NetworkConfig::default(),
+            email: EmailConfig::default(),
+            kodo: KodoConfig::default(),
+            alerts: AlertsConfig::default(),
+            reports: ReportsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GeneralConfig {
+    pub hostname: String,
+    pub timezone: String,
+    pub language: Language,
+    pub data_dir: PathBuf,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            hostname: String::new(),
+            timezone: "Asia/Shanghai".to_string(),
+            language: Language::En,
+            data_dir: PathBuf::from("/var/lib/argus"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    pub file: PathBuf,
+    pub level: String,
+    pub max_size_mb: u64,
+    pub backups: u32,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            file: PathBuf::from("/var/log/argus.log"),
+            level: "info".to_string(),
+            max_size_mb: 10,
+            backups: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    pub sample_interval_secs: u64,
+    pub retention_days: u64,
+    pub max_size_mb: u64,
+    pub summary_retention_days: u64,
+    pub report_retention_days: u64,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            sample_interval_secs: 10,
+            retention_days: 30,
+            max_size_mb: 1024,
+            summary_retention_days: 1825,
+            report_retention_days: 90,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CollectConfig {
+    pub pressure: bool,
+    pub temperature: bool,
+    pub network_connections: bool,
+    pub processes: bool,
+    pub file_descriptors: bool,
+    pub entropy: bool,
+    pub conntrack: bool,
+    pub disk_io: bool,
+    pub mount_exclude: Vec<String>,
+    pub interface_exclude: Vec<String>,
+}
+
+impl Default for CollectConfig {
+    fn default() -> Self {
+        Self {
+            pressure: true,
+            temperature: true,
+            network_connections: true,
+            processes: true,
+            file_descriptors: true,
+            entropy: true,
+            conntrack: true,
+            disk_io: true,
+            mount_exclude: vec![
+                "/snap/*".into(),
+                "/var/lib/docker/*".into(),
+                "/var/lib/containers/*".into(),
+                "/run/*".into(),
+                "/sys/*".into(),
+                "/proc/*".into(),
+                "/dev/*".into(),
+            ],
+            interface_exclude: vec![
+                "lo".into(),
+                "docker*".into(),
+                "veth*".into(),
+                "br-*".into(),
+                "virbr*".into(),
+                "cni*".into(),
+                "flannel*".into(),
+                "cali*".into(),
+                "tun*".into(),
+                "tap*".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkConfig {
+    pub public_uplink_mbps: f64,
+    pub public_downlink_mbps: f64,
+    pub private_uplink_mbps: f64,
+    pub private_downlink_mbps: f64,
+    pub public_interfaces: Vec<String>,
+    pub private_interfaces: Vec<String>,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            public_uplink_mbps: 0.0,
+            public_downlink_mbps: 0.0,
+            private_uplink_mbps: 0.0,
+            private_downlink_mbps: 0.0,
+            public_interfaces: Vec::new(),
+            private_interfaces: Vec::new(),
+        }
+    }
+}
+
+impl NetworkConfig {
+    pub fn public_cap_up_bps(&self) -> Option<f64> {
+        mbps_to_bps(self.public_uplink_mbps)
+    }
+
+    pub fn public_cap_down_bps(&self) -> Option<f64> {
+        mbps_to_bps(self.public_downlink_mbps)
+    }
+
+    pub fn private_cap_up_bps(&self) -> Option<f64> {
+        mbps_to_bps(self.private_uplink_mbps)
+    }
+
+    pub fn private_cap_down_bps(&self) -> Option<f64> {
+        mbps_to_bps(self.private_downlink_mbps)
+    }
+}
+
+fn mbps_to_bps(mbps: f64) -> Option<f64> {
+    if mbps > 0.0 {
+        Some(mbps * 1_000_000.0 / 8.0)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmailConfig {
+    pub enabled: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: SmtpSecurity,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub from: String,
+    pub from_name: String,
+    pub recipients: Vec<String>,
+    pub subject_prefix: String,
+    pub timeout_secs: u64,
+    pub link_only_with_kodo: bool,
+    pub fallback_to_full_email: bool,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: String::new(),
+            smtp_port: 465,
+            smtp_security: SmtpSecurity::Tls,
+            smtp_username: String::new(),
+            smtp_password: String::new(),
+            from: String::new(),
+            from_name: "Argus".to_string(),
+            recipients: Vec::new(),
+            subject_prefix: "[Argus]".to_string(),
+            timeout_secs: 30,
+            link_only_with_kodo: true,
+            fallback_to_full_email: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KodoConfig {
+    pub enabled: bool,
+    pub access_key: String,
+    pub secret_key: String,
+    pub bucket: String,
+    pub domain: String,
+    pub upload_host: String,
+    pub key_prefix: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for KodoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            access_key: String::new(),
+            secret_key: String::new(),
+            bucket: String::new(),
+            domain: String::new(),
+            upload_host: "https://upload.qiniup.com".to_string(),
+            key_prefix: "argus/reports/".to_string(),
+            timeout_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AlertsConfig {
+    pub cpu_warn_pct: f64,
+    pub cpu_critical_pct: f64,
+    pub memory_warn_pct: f64,
+    pub memory_critical_pct: f64,
+    pub disk_warn_pct: f64,
+    pub disk_critical_pct: f64,
+    pub bandwidth_warn_pct: f64,
+    pub bandwidth_critical_pct: f64,
+    pub load_warn_per_core: f64,
+    pub temperature_warn_c: f64,
+    pub temperature_critical_c: f64,
+}
+
+impl Default for AlertsConfig {
+    fn default() -> Self {
+        Self {
+            cpu_warn_pct: 85.0,
+            cpu_critical_pct: 95.0,
+            memory_warn_pct: 85.0,
+            memory_critical_pct: 95.0,
+            disk_warn_pct: 80.0,
+            disk_critical_pct: 90.0,
+            bandwidth_warn_pct: 80.0,
+            bandwidth_critical_pct: 95.0,
+            load_warn_per_core: 1.5,
+            temperature_warn_c: 80.0,
+            temperature_critical_c: 90.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportsConfig {
+    pub catch_up_hours: u64,
+    pub daily: ReportSchedule,
+    pub weekly: ReportSchedule,
+    pub semimonthly: ReportSchedule,
+    pub monthly: ReportSchedule,
+    pub quarterly: ReportSchedule,
+    pub semiannual: ReportSchedule,
+    pub annual: ReportSchedule,
+}
+
+impl Default for ReportsConfig {
+    fn default() -> Self {
+        Self {
+            catch_up_hours: 24,
+            daily: ReportSchedule {
+                enabled: true,
+                send_time: "08:00".into(),
+            },
+            weekly: ReportSchedule {
+                enabled: true,
+                send_time: "08:00".into(),
+            },
+            semimonthly: ReportSchedule {
+                enabled: false,
+                send_time: "08:00".into(),
+            },
+            monthly: ReportSchedule {
+                enabled: true,
+                send_time: "08:00".into(),
+            },
+            quarterly: ReportSchedule {
+                enabled: false,
+                send_time: "08:00".into(),
+            },
+            semiannual: ReportSchedule {
+                enabled: false,
+                send_time: "08:00".into(),
+            },
+            annual: ReportSchedule {
+                enabled: true,
+                send_time: "08:00".into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportSchedule {
+    pub enabled: bool,
+    pub send_time: String,
+}
+
+impl Default for ReportSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            send_time: "08:00".into(),
+        }
+    }
+}
+
+impl ReportSchedule {
+    pub fn time(&self) -> Result<NaiveTime> {
+        parse_send_time(&self.send_time)
+    }
+}
+
+fn parse_send_time(value: &str) -> Result<NaiveTime> {
+    NaiveTime::parse_from_str(value.trim(), "%H:%M")
+        .or_else(|_| NaiveTime::parse_from_str(value.trim(), "%H:%M:%S"))
+        .with_context(|| format!("invalid send_time '{value}' (expected HH:MM)"))
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("cannot read configuration file {}", path.display()))?;
+        let cfg: Config =
+            toml::from_str(&text).with_context(|| format!("invalid TOML in {}", path.display()))?;
+        cfg.validate()
+            .with_context(|| format!("invalid configuration in {}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn from_toml(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn template(language: Language) -> &'static str {
+        match language {
+            Language::En => TEMPLATE_EN,
+            Language::Zh => TEMPLATE_ZH,
+        }
+    }
+
+    pub fn tz(&self) -> Result<Tz> {
+        self.general
+            .timezone
+            .parse::<Tz>()
+            .with_context(|| format!("invalid timezone '{}'", self.general.timezone))
+    }
+
+    pub fn display_hostname(&self) -> String {
+        let configured = self.general.hostname.trim();
+        if !configured.is_empty() {
+            return configured.to_string();
+        }
+        nix::unistd::gethostname()
+            .ok()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "unknown-host".to_string())
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.general.data_dir
+    }
+
+    pub fn samples_dir(&self) -> PathBuf {
+        self.general.data_dir.join("samples")
+    }
+
+    pub fn summaries_dir(&self) -> PathBuf {
+        self.general.data_dir.join("summaries")
+    }
+
+    pub fn reports_dir(&self) -> PathBuf {
+        self.general.data_dir.join("reports")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.general.data_dir.join("logs")
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.general.data_dir.join("state.json")
+    }
+
+    pub fn report_schedule(&self, kind: crate::report::ReportKind) -> &ReportSchedule {
+        match kind {
+            crate::report::ReportKind::Daily => &self.reports.daily,
+            crate::report::ReportKind::Weekly => &self.reports.weekly,
+            crate::report::ReportKind::Semimonthly => &self.reports.semimonthly,
+            crate::report::ReportKind::Monthly => &self.reports.monthly,
+            crate::report::ReportKind::Quarterly => &self.reports.quarterly,
+            crate::report::ReportKind::Semiannual => &self.reports.semiannual,
+            crate::report::ReportKind::Annual => &self.reports.annual,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.config_version != CONFIG_VERSION {
+            bail!(
+                "unsupported config_version {} (this build supports {})",
+                self.config_version,
+                CONFIG_VERSION
+            );
+        }
+        if !self.general.data_dir.is_absolute() {
+            bail!("general.data_dir must be an absolute path");
+        }
+        if self.general.data_dir == Path::new("/") {
+            bail!("general.data_dir must not be the filesystem root");
+        }
+        let _ = self.tz()?;
+        if !self.logging.file.is_absolute() {
+            bail!("logging.file must be an absolute path");
+        }
+        match self.logging.level.trim().to_ascii_lowercase().as_str() {
+            "trace" | "debug" | "info" | "warn" | "error" => {}
+            other => bail!("logging.level '{other}' is invalid (trace|debug|info|warn|error)"),
+        }
+        if self.logging.max_size_mb == 0 || self.logging.max_size_mb > 1024 {
+            bail!("logging.max_size_mb must be between 1 and 1024");
+        }
+        if self.logging.backups == 0 || self.logging.backups > 100 {
+            bail!("logging.backups must be between 1 and 100");
+        }
+        if !(5..=300).contains(&self.storage.sample_interval_secs) {
+            bail!("storage.sample_interval_secs must be between 5 and 300");
+        }
+        if !(1..=3650).contains(&self.storage.retention_days) {
+            bail!("storage.retention_days must be between 1 and 3650");
+        }
+        if self.storage.max_size_mb != 0 && self.storage.max_size_mb < 16 {
+            bail!("storage.max_size_mb must be 0 or at least 16");
+        }
+        if self.storage.max_size_mb > 1_048_576 {
+            bail!("storage.max_size_mb must not exceed 1048576 (1 TiB)");
+        }
+        if !(30..=36_500).contains(&self.storage.summary_retention_days) {
+            bail!("storage.summary_retention_days must be between 30 and 36500");
+        }
+        if !(1..=3650).contains(&self.storage.report_retention_days) {
+            bail!("storage.report_retention_days must be between 1 and 3650");
+        }
+        for (name, value) in [
+            (
+                "network.public_uplink_mbps",
+                self.network.public_uplink_mbps,
+            ),
+            (
+                "network.public_downlink_mbps",
+                self.network.public_downlink_mbps,
+            ),
+            (
+                "network.private_uplink_mbps",
+                self.network.private_uplink_mbps,
+            ),
+            (
+                "network.private_downlink_mbps",
+                self.network.private_downlink_mbps,
+            ),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                bail!("{name} must be a non-negative number");
+            }
+        }
+        for name in self
+            .network
+            .public_interfaces
+            .iter()
+            .chain(self.network.private_interfaces.iter())
+        {
+            if name.trim().is_empty() {
+                bail!("network interface names must not be empty");
+            }
+        }
+        for name in &self.network.public_interfaces {
+            if self.network.private_interfaces.iter().any(|p| p == name) {
+                bail!("network interface '{name}' cannot be both public and private");
+            }
+        }
+        if self.email.enabled {
+            if self.email.smtp_host.trim().is_empty() {
+                bail!("email.smtp_host is required when email.enabled = true");
+            }
+            if self.email.smtp_port == 0 {
+                bail!("email.smtp_port must not be 0");
+            }
+            if self.email.from.trim().is_empty() {
+                bail!("email.from is required when email.enabled = true");
+            }
+            validate_email("email.from", &self.email.from)?;
+            if self.email.recipients.is_empty() {
+                bail!("email.recipients must contain at least one address");
+            }
+            for addr in &self.email.recipients {
+                validate_email("email.recipients", addr)?;
+            }
+            if !(5..=300).contains(&self.email.timeout_secs) {
+                bail!("email.timeout_secs must be between 5 and 300");
+            }
+        }
+        if self.kodo.enabled {
+            if self.kodo.access_key.trim().is_empty()
+                || self.kodo.secret_key.trim().is_empty()
+                || self.kodo.bucket.trim().is_empty()
+                || self.kodo.domain.trim().is_empty()
+            {
+                bail!("kodo.access_key, secret_key, bucket and domain are required when kodo.enabled = true");
+            }
+            if !self.kodo.domain.starts_with("http://") && !self.kodo.domain.starts_with("https://")
+            {
+                bail!("kodo.domain must start with http:// or https://");
+            }
+            if self.kodo.upload_host.trim().is_empty() {
+                bail!("kodo.upload_host must not be empty");
+            }
+            if !(5..=300).contains(&self.kodo.timeout_secs) {
+                bail!("kodo.timeout_secs must be between 5 and 300");
+            }
+        }
+        let a = &self.alerts;
+        for (name, value) in [
+            ("alerts.cpu_warn_pct", a.cpu_warn_pct),
+            ("alerts.cpu_critical_pct", a.cpu_critical_pct),
+            ("alerts.memory_warn_pct", a.memory_warn_pct),
+            ("alerts.memory_critical_pct", a.memory_critical_pct),
+            ("alerts.disk_warn_pct", a.disk_warn_pct),
+            ("alerts.disk_critical_pct", a.disk_critical_pct),
+            ("alerts.bandwidth_warn_pct", a.bandwidth_warn_pct),
+            ("alerts.bandwidth_critical_pct", a.bandwidth_critical_pct),
+            ("alerts.load_warn_per_core", a.load_warn_per_core),
+            ("alerts.temperature_warn_c", a.temperature_warn_c),
+            ("alerts.temperature_critical_c", a.temperature_critical_c),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                bail!("{name} must be a non-negative number");
+            }
+        }
+        for (warn, critical, name) in [
+            (a.cpu_warn_pct, a.cpu_critical_pct, "cpu"),
+            (a.memory_warn_pct, a.memory_critical_pct, "memory"),
+            (a.disk_warn_pct, a.disk_critical_pct, "disk"),
+            (a.bandwidth_warn_pct, a.bandwidth_critical_pct, "bandwidth"),
+            (
+                a.temperature_warn_c,
+                a.temperature_critical_c,
+                "temperature",
+            ),
+        ] {
+            if warn > critical {
+                bail!("alerts.{name}_warn threshold must not exceed the critical threshold");
+            }
+        }
+        if a.cpu_warn_pct > 100.0
+            || a.cpu_critical_pct > 100.0
+            || a.memory_warn_pct > 100.0
+            || a.memory_critical_pct > 100.0
+            || a.disk_warn_pct > 100.0
+            || a.disk_critical_pct > 100.0
+            || a.bandwidth_warn_pct > 100.0
+            || a.bandwidth_critical_pct > 100.0
+        {
+            bail!("percentage alert thresholds must not exceed 100");
+        }
+        if !(0..=168).contains(&self.reports.catch_up_hours) {
+            bail!("reports.catch_up_hours must be between 0 and 168");
+        }
+        for kind in crate::report::ReportKind::ALL {
+            self.report_schedule(kind)
+                .time()
+                .with_context(|| format!("invalid send_time for reports.{}", kind.config_name()))?;
+        }
+        Ok(())
+    }
+
+    /// A safe one-line summary for logs. Never includes credentials.
+    pub fn safe_summary(&self) -> String {
+        format!(
+            "host={} tz={} data_dir={} interval={}s retention={}d quota={}MB email={} kodo={}",
+            self.display_hostname(),
+            self.general.timezone,
+            self.general.data_dir.display(),
+            self.storage.sample_interval_secs,
+            self.storage.retention_days,
+            self.storage.max_size_mb,
+            if self.email.enabled { "on" } else { "off" },
+            if self.kodo.enabled { "on" } else { "off" },
+        )
+    }
+}
+
+fn validate_email(field: &str, value: &str) -> Result<()> {
+    use std::str::FromStr as _;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        bail!("{field} contains an invalid email address '{value}'");
+    }
+    lettre::Address::from_str(trimmed)
+        .map(|_| ())
+        .with_context(|| format!("{field} contains an invalid email address '{value}'"))
+}
+
+/// Write a fresh, fully commented configuration file.
+pub fn init_config(path: &Path, language: Language, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        bail!(
+            "{} already exists; use --force to overwrite it",
+            path.display()
+        );
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let body = Config::template(language);
+    // Validate before writing so a broken template can never be installed.
+    Config::from_toml(body).context("generated configuration template is invalid")?;
+    atomic_write(path, body.as_bytes(), 0o640)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(())
+}
+
+/// Update one dotted key while preserving comments and formatting.
+/// Values are parsed as TOML when possible, otherwise treated as a string.
+pub fn set_config_value(path: &Path, dotted_key: &str, raw_value: &str) -> Result<()> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("invalid TOML in {}", path.display()))?;
+
+    let value = parse_toml_value(raw_value)?;
+    let parts: Vec<&str> = dotted_key.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        bail!("configuration key must not be empty");
+    }
+    let mut table = doc.as_table_mut();
+    for part in &parts[..parts.len() - 1] {
+        if !table.contains_key(part) {
+            table.insert(part, toml_edit::Item::Table(toml_edit::Table::new()));
+        }
+        table = table
+            .get_mut(part)
+            .and_then(|item| item.as_table_mut())
+            .with_context(|| format!("'{part}' in '{dotted_key}' is not a table"))?;
+    }
+    let leaf = parts[parts.len() - 1];
+    match table.get_mut(leaf).and_then(|item| item.as_value_mut()) {
+        Some(existing) => {
+            // Keep the key and its comment decoration, replace only the value.
+            *existing = value;
+        }
+        None => {
+            table.insert(leaf, toml_edit::Item::Value(value));
+        }
+    }
+
+    let updated = doc.to_string();
+    let cfg = Config::from_toml(&updated).with_context(|| {
+        format!("refusing to write invalid configuration for key '{dotted_key}'")
+    })?;
+    let _ = cfg;
+    atomic_write_preserving_owner(path, updated.as_bytes(), 0o640)
+        .with_context(|| format!("cannot update {}", path.display()))?;
+    Ok(())
+}
+
+fn parse_toml_value(raw: &str) -> Result<toml_edit::Value> {
+    let trimmed = raw.trim();
+    let value = if trimmed.is_empty() {
+        toml::Value::String(String::new())
+    } else {
+        match toml::from_str::<toml::Value>(&format!("value = {trimmed}")) {
+            Ok(toml::Value::Table(mut t)) => t
+                .remove("value")
+                .unwrap_or_else(|| toml::Value::String(trimmed.to_string())),
+            _ => toml::Value::String(raw.to_string()),
+        }
+    };
+    let serialized = match &value {
+        toml::Value::String(s) => toml::Value::String(s.clone()).to_string(),
+        other => other.to_string(),
+    };
+    let doc: toml_edit::DocumentMut = format!("value = {serialized}")
+        .parse()
+        .context("cannot convert value to TOML")?;
+    doc["value"]
+        .as_value()
+        .cloned()
+        .context("cannot convert value to TOML")
+}
+
+fn atomic_write(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("argus"),
+        std::process::id()
+    ));
+    {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(mode)
+            .open(&tmp)
+            .with_context(|| format!("cannot create {}", tmp.display()))?;
+        file.write_all(data)?;
+        file.flush()?;
+        file.sync_all().ok();
+    }
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).ok();
+    fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))?;
+    Ok(())
+}
+
+fn atomic_write_preserving_owner(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    let existing = fs::metadata(path).ok();
+    atomic_write(path, data, mode)?;
+    if let Some(meta) = existing {
+        let uid = nix::unistd::Uid::from_raw(meta.uid());
+        let gid = nix::unistd::Gid::from_raw(meta.gid());
+        let _ = nix::unistd::chown(path, Some(uid), Some(gid));
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    Ok(())
+}
+
+/// Ensure data directories exist with restrictive permissions.
+pub fn ensure_dirs(cfg: &Config) -> Result<()> {
+    for dir in [
+        cfg.data_dir().to_path_buf(),
+        cfg.samples_dir(),
+        cfg.summaries_dir(),
+        cfg.reports_dir(),
+        cfg.logs_dir(),
+    ] {
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("cannot create directory {}", dir.display()))?;
+    }
+    if let Some(parent) = cfg.logging.file.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create log directory {}", parent.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn keys(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
+        if let toml::Value::Table(table) = value {
+            for (k, v) in table {
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                out.insert(next.clone());
+                keys(v, &next, out);
+            }
+        }
+    }
+
+    #[test]
+    fn both_templates_parse_and_have_identical_keys() {
+        let en = Config::from_toml(TEMPLATE_EN).expect("en template");
+        let zh = Config::from_toml(TEMPLATE_ZH).expect("zh template");
+        assert_eq!(en.general.language, Language::En);
+        assert_eq!(zh.general.language, Language::Zh);
+        assert!(!en.email.enabled);
+        let mut en_keys = BTreeSet::new();
+        let mut zh_keys = BTreeSet::new();
+        keys(&toml::from_str(TEMPLATE_EN).unwrap(), "", &mut en_keys);
+        keys(&toml::from_str(TEMPLATE_ZH).unwrap(), "", &mut zh_keys);
+        assert_eq!(en_keys, zh_keys);
+    }
+
+    #[test]
+    fn template_comments_are_present() {
+        for template in [TEMPLATE_EN, TEMPLATE_ZH] {
+            assert!(
+                template
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('#'))
+                    .count()
+                    > 80
+            );
+            assert!(template.contains("sample_interval_secs"));
+            assert!(template.contains("smtp_password"));
+            assert!(template.contains("max_size_mb"));
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let mut text = TEMPLATE_EN.to_string();
+        text.push_str("\n[unknown]\nfoo = 1\n");
+        assert!(Config::from_toml(&text).is_err());
+    }
+
+    #[test]
+    fn validates_bad_values() {
+        let mut cfg = Config::default();
+        cfg.storage.sample_interval_secs = 1;
+        assert!(cfg.validate().is_err());
+        cfg.storage.sample_interval_secs = 10;
+        cfg.alerts.cpu_warn_pct = 99.0;
+        cfg.alerts.cpu_critical_pct = 90.0;
+        assert!(cfg.validate().is_err());
+        cfg.alerts.cpu_warn_pct = 85.0;
+        cfg.alerts.cpu_critical_pct = 95.0;
+        cfg.email.enabled = true;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn email_validation_works() {
+        let mut cfg = Config::default();
+        cfg.email.enabled = true;
+        cfg.email.smtp_host = "smtp.example.com".into();
+        cfg.email.from = "argus@example.com".into();
+        cfg.email.recipients = vec!["ops@example.com".into()];
+        assert!(cfg.validate().is_ok());
+        cfg.email.recipients = vec!["not-an-address".into()];
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn config_set_preserves_comments_and_updates_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("argus.conf");
+        init_config(&path, Language::En, false).unwrap();
+        set_config_value(&path, "email.smtp_host", "smtp.qq.com").unwrap();
+        set_config_value(
+            &path,
+            "email.recipients",
+            "[\"a@example.com\", \"b@example.com\"]",
+        )
+        .unwrap();
+        set_config_value(&path, "email.from", "argus@example.com").unwrap();
+        set_config_value(&path, "email.enabled", "true").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# SMTP server hostname"));
+        let cfg = Config::from_toml(&text).unwrap();
+        assert_eq!(cfg.email.smtp_host, "smtp.qq.com");
+        assert_eq!(cfg.email.recipients.len(), 2);
+        assert!(cfg.email.enabled);
+    }
+
+    #[test]
+    fn config_set_refuses_invalid_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("argus.conf");
+        init_config(&path, Language::En, false).unwrap();
+        assert!(set_config_value(&path, "storage.sample_interval_secs", "1").is_err());
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.storage.sample_interval_secs, 10);
+    }
+
+    #[test]
+    fn language_parse() {
+        assert_eq!(Language::parse("zh-CN").unwrap(), Language::Zh);
+        assert_eq!(Language::parse("EN").unwrap(), Language::En);
+        assert!(Language::parse("fr").is_err());
+    }
+
+    #[test]
+    fn bandwidth_caps_convert_mbps_to_bytes() {
+        let cfg = NetworkConfig {
+            public_uplink_mbps: 8.0,
+            ..Default::default()
+        };
+        assert_eq!(cfg.public_cap_up_bps(), Some(1_000_000.0));
+        let cfg = NetworkConfig::default();
+        assert_eq!(cfg.public_cap_up_bps(), None);
+    }
+}

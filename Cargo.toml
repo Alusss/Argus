@@ -1,0 +1,44 @@
+[package]
+name = "argus"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Lightweight, self-hosted Linux server monitoring with scheduled HTML reports by email"
+repository = "https://github.com/Alusss/Argus"
+homepage = "https://github.com/Alusss/Argus"
+readme = "README.md"
+keywords = ["monitoring", "server", "metrics", "reports", "linux"]
+categories = ["command-line-utilities", "system"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+hmac = "0.12"
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "rustls-tls", "smtp-transport"] }
+nix = { version = "0.30", features = ["fs", "hostname", "net", "signal", "term", "user"] }
+plotters = { version = "0.3", default-features = false, features = ["ab_glyph", "area_series", "bitmap_backend", "full_palette", "line_series", "point_series"] }
+png = "0.17"
+rmp-serde = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+signal-hook = "0.3"
+toml = "0.8"
+toml_edit = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+ureq = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

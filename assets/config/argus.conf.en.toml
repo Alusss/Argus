@@ -1,0 +1,237 @@
+# =============================================================================
+#  Argus - lightweight Linux server monitoring
+#  Configuration file (TOML)
+#
+#  Location : /etc/argus.conf
+#  Validate : argus check
+#  Apply    : systemctl restart argus
+#
+#  Every option lives in this single file. Values shown are the defaults
+#  unless the comment says otherwise. Lines starting with '#' are comments.
+# =============================================================================
+
+# Configuration schema version. Do not change unless instructed.
+config_version = 1
+
+[general]
+# Display name used in reports and emails.
+# Leave empty to use the system hostname.
+# Suggested: leave empty, or a short recognizable name such as "web-01".
+hostname = ""
+
+# IANA timezone used for report periods, schedules and log timestamps.
+# Suggested: "Asia/Shanghai" for China, "UTC" for cloud servers.
+timezone = "Asia/Shanghai"
+
+# Language for reports and emails. Allowed: "zh" (Chinese), "en" (English).
+# Suggested: the language you selected during installation.
+language = "en"
+
+# Directory for samples, summaries, generated reports and runtime state.
+# Must be writable by the argus service user.
+# Suggested: /var/lib/argus (default).
+data_dir = "/var/lib/argus"
+
+[logging]
+# Log file path. All levels are written here.
+# Suggested: /var/log/argus.log (default).
+file = "/var/log/argus.log"
+
+# Minimum level: trace, debug, info, warn, error.
+# Suggested: info. Use debug only while troubleshooting.
+level = "info"
+
+# Rotate the log when it reaches this size (MB).
+# Suggested: 10. Range: 1-1024.
+max_size_mb = 10
+
+# Number of rotated log files to keep in <data_dir>/logs.
+# Suggested: 5. Range: 1-100.
+backups = 5
+
+[storage]
+# Sampling interval in seconds.
+# Suggested: 10. Range: 5-300. Lower values improve resolution but use more disk.
+sample_interval_secs = 10
+
+# Keep raw samples for this many days.
+# Suggested: 30. Range: 1-3650. Daily reports need at least 1 day.
+retention_days = 30
+
+# Maximum size of raw samples + daily summaries (MB). The oldest data is
+# removed first when either this limit or retention_days is reached,
+# whichever comes first. 0 = no size limit.
+# Suggested: 1024 (1 GB). Range: 0 or 16-1048576.
+max_size_mb = 1024
+
+# Keep daily summaries for long-term reports (weekly/monthly/.../annual).
+# Summaries are small (roughly 3-6 KB per day).
+# Suggested: 1825 (5 years). Range: 30-36500.
+summary_retention_days = 1825
+
+# Keep generated HTML reports for this many days.
+# Suggested: 90. Range: 1-3650.
+report_retention_days = 90
+
+[collect]
+# Optional collectors. Core CPU, memory, load, filesystem and network metrics
+# are always collected. Disable optional collectors to reduce overhead.
+pressure = true             # Linux PSI (/proc/pressure), kernel 4.20+
+temperature = true          # hwmon sensors, if available
+network_connections = true  # TCP socket counts from /proc/net/sockstat
+processes = true            # process counts from /proc
+file_descriptors = true     # system-wide file descriptor usage
+entropy = true              # kernel entropy pool
+conntrack = true            # conntrack entries, if available
+disk_io = true              # per-disk throughput from /proc/diskstats
+
+# Mount points excluded from filesystem usage collection. Shell-style
+# wildcards (* and ?) are supported.
+# Suggested: keep the defaults to skip virtual and container filesystems.
+mount_exclude = ["/snap/*", "/var/lib/docker/*", "/var/lib/containers/*", "/run/*", "/sys/*", "/proc/*", "/dev/*"]
+
+# Network interfaces excluded from collection. Loopback is always excluded.
+# Suggested: keep the defaults to skip container and virtual interfaces.
+interface_exclude = ["lo", "docker*", "veth*", "br-*", "virbr*", "cni*", "flannel*", "cali*", "tun*", "tap*"]
+
+[network]
+# Public and private bandwidth limits in Mbit/s. Used to calculate utilization
+# and bandwidth alerts. Set 0 when the limit is unknown.
+# Suggested: enter the values from your provider contract; 0 if unknown.
+public_uplink_mbps = 0
+public_downlink_mbps = 0
+private_uplink_mbps = 0
+private_downlink_mbps = 0
+
+# Interfaces counted as public or private. Empty lists enable automatic
+# classification by interface IP address (global unicast = public).
+# For cloud VMs whose NIC has only a private IP plus an elastic public IP,
+# list the NIC under public_interfaces explicitly.
+# Suggested: [] for auto-detection; ["eth0"] on single-NIC cloud servers.
+public_interfaces = []
+private_interfaces = []
+
+[email]
+# Enable email delivery. Reports are still generated and stored locally when
+# disabled.
+# Suggested: true after configuring the SMTP settings below.
+enabled = false
+
+# SMTP server hostname (no scheme, no path).
+# Suggested: smtp.qq.com for QQ Mail, smtp.gmail.com for Gmail.
+smtp_host = ""
+
+# SMTP port. Common values: 465 (implicit TLS), 587 (STARTTLS), 25 (plain).
+smtp_port = 465
+
+# Connection security: "tls" (implicit TLS, usually port 465),
+# "starttls" (usually port 587), or "none" (plain, trusted local relay only).
+smtp_security = "tls"
+
+# SMTP username. Leave empty for an unauthenticated local relay.
+smtp_username = ""
+
+# SMTP password or app-specific token. Stored in this file; keep it readable
+# only by root and the argus group (mode 0640).
+smtp_password = ""
+
+# Sender address. Must be accepted by the SMTP server.
+from = ""
+
+# Sender display name.
+from_name = "Argus"
+
+# One or more recipient addresses.
+recipients = []
+
+# Subject prefix.
+subject_prefix = "[Argus]"
+
+# SMTP network timeout in seconds.
+# Suggested: 30. Range: 5-300.
+timeout_secs = 30
+
+# When Qiniu Kodo is enabled, send a short email with the report link instead
+# of the full HTML report.
+link_only_with_kodo = true
+
+# If Kodo upload fails, fall back to sending the full HTML report by email.
+fallback_to_full_email = true
+
+[kodo]
+# Upload HTML reports to Qiniu Kodo and email a viewing link.
+enabled = false
+
+# Qiniu API credentials.
+access_key = ""
+secret_key = ""
+
+# Bucket name.
+bucket = ""
+
+# Public bucket domain or CDN domain, including https://.
+# Example: "https://cdn.example.com".
+domain = ""
+
+# Qiniu upload endpoint. Use https://upload.qiniup.com for most regions.
+upload_host = "https://upload.qiniup.com"
+
+# Object key prefix inside the bucket.
+key_prefix = "argus/reports/"
+
+# Upload timeout in seconds.
+# Suggested: 30. Range: 5-300.
+timeout_secs = 30
+
+[alerts]
+# Thresholds used in report analysis. Values are percentages unless noted.
+# Suggested: tune to your workload; the defaults are conservative.
+cpu_warn_pct = 85.0
+cpu_critical_pct = 95.0
+memory_warn_pct = 85.0
+memory_critical_pct = 95.0
+disk_warn_pct = 80.0
+disk_critical_pct = 90.0
+bandwidth_warn_pct = 80.0
+bandwidth_critical_pct = 95.0
+load_warn_per_core = 1.5
+temperature_warn_c = 80.0
+temperature_critical_c = 90.0
+
+[reports]
+# If a report could not be sent at its scheduled time (server down, SMTP
+# failure), retry on startup only when it is at most this many hours late.
+# Suggested: 24. Range: 0-168.
+catch_up_hours = 24
+
+# Report schedules. send_time is local time (HH:MM) on the first day after the
+# period ends. Disable any report type independently.
+# Suggested: daily + weekly + monthly + annual; enable the rest as needed.
+
+[reports.daily]
+enabled = true
+send_time = "08:00"
+
+[reports.weekly]
+enabled = true
+send_time = "08:00"
+
+[reports.semimonthly]
+enabled = false
+send_time = "08:00"
+
+[reports.monthly]
+enabled = true
+send_time = "08:00"
+
+[reports.quarterly]
+enabled = false
+send_time = "08:00"
+
+[reports.semiannual]
+enabled = false
+send_time = "08:00"
+
+[reports.annual]
+enabled = true
+send_time = "08:00"

@@ -1,0 +1,234 @@
+# =============================================================================
+#  Argus - 轻量级 Linux 服务器监控
+#  配置文件（TOML 格式）
+#
+#  位置：/etc/argus.conf
+#  校验：argus check
+#  生效：systemctl restart argus
+#
+#  所有配置项都集中在本文档中。未特别说明时，下列值即为默认值。
+#  以 '#' 开头的行是注释。
+# =============================================================================
+
+# 配置结构版本。除非明确要求，请勿修改。
+config_version = 1
+
+[general]
+# 报告中显示的主机名称。
+# 留空表示使用系统主机名。
+# 建议：留空，或填写简短易识别的名称，例如 "web-01"。
+hostname = ""
+
+# 报告周期、发送计划与日志时间使用的 IANA 时区。
+# 建议：中国大陆使用 "Asia/Shanghai"，云服务器也可使用 "UTC"。
+timezone = "Asia/Shanghai"
+
+# 报告与邮件的语言。可选："zh"（中文）、"en"（英文）。
+# 建议：与安装时选择的语言保持一致。
+language = "zh"
+
+# 原始采样、每日汇总、生成报告与运行状态的存储目录。
+# 必须对 argus 服务用户可写。
+# 建议：/var/lib/argus（默认）。
+data_dir = "/var/lib/argus"
+
+[logging]
+# 日志文件路径。所有级别日志都会写入该文件。
+# 建议：/var/log/argus.log（默认）。
+file = "/var/log/argus.log"
+
+# 最低日志级别：trace、debug、info、warn、error。
+# 建议：info。仅在排查问题时临时使用 debug。
+level = "info"
+
+# 日志文件达到该大小（MB）时轮转。
+# 建议：10。范围：1-1024。
+max_size_mb = 10
+
+# 在 <data_dir>/logs 中保留的轮转日志数量。
+# 建议：5。范围：1-100。
+backups = 5
+
+[storage]
+# 采样间隔（秒）。
+# 建议：10。范围：5-300。间隔越小精度越高，但占用磁盘更多。
+sample_interval_secs = 10
+
+# 原始采样数据保留天数。
+# 建议：30。范围：1-3650。日报至少需要保留 1 天。
+retention_days = 30
+
+# 原始采样 + 每日汇总可占用的最大空间（MB）。当该上限或
+# retention_days 任一条件先满足时，优先删除最旧的数据。
+# 0 表示不限制空间。
+# 建议：1024（1 GB）。范围：0 或 16-1048576。
+max_size_mb = 1024
+
+# 每日汇总保留天数，用于周报/月报/季报/半年报/年报等长期报告。
+# 每日汇总体积很小（约 3-6 KB/天）。
+# 建议：1825（5 年）。范围：30-36500。
+summary_retention_days = 1825
+
+# 已生成的 HTML 报告保留天数。
+# 建议：90。范围：1-3650。
+report_retention_days = 90
+
+[collect]
+# 可选采集项。CPU、内存、负载、文件系统与网络等核心指标始终采集。
+# 关闭可选采集项可进一步降低开销。
+pressure = true             # Linux PSI 压力指标（/proc/pressure），内核 4.20+
+temperature = true          # hwmon 温度传感器（如存在）
+network_connections = true  # TCP 连接数（/proc/net/sockstat）
+processes = true            # 进程数量（/proc）
+file_descriptors = true     # 系统级文件描述符使用量
+entropy = true              # 内核熵池
+conntrack = true            # conntrack 连接跟踪条目（如存在）
+disk_io = true              # 每块磁盘的读写吞吐（/proc/diskstats）
+
+# 文件系统使用率采集时排除的挂载点。支持 Shell 风格通配符（* 和 ?）。
+# 建议：保留默认值，跳过虚拟文件系统与容器挂载。
+mount_exclude = ["/snap/*", "/var/lib/docker/*", "/var/lib/containers/*", "/run/*", "/sys/*", "/proc/*", "/dev/*"]
+
+# 网络采集时排除的网卡。回环接口始终排除。
+# 建议：保留默认值，跳过容器与虚拟网卡。
+interface_exclude = ["lo", "docker*", "veth*", "br-*", "virbr*", "cni*", "flannel*", "cali*", "tun*", "tap*"]
+
+[network]
+# 公网与内网带宽上限，单位 Mbit/s。用于计算带宽占用率与告警。
+# 未知时填 0。
+# 建议：按服务商合同填写；未知填 0。
+public_uplink_mbps = 0
+public_downlink_mbps = 0
+private_uplink_mbps = 0
+private_downlink_mbps = 0
+
+# 计入公网或内网的网卡。留空表示按网卡 IP 地址自动判断
+# （全局单播地址视为公网）。
+# 对于只有内网 IP + 弹性公网 IP 的云服务器，请把该网卡显式列入
+# public_interfaces。
+# 建议：自动判断填 []；单网卡云服务器填 ["eth0"]。
+public_interfaces = []
+private_interfaces = []
+
+[email]
+# 是否启用邮件发送。关闭时报告仍会生成并保存在本地。
+# 建议：完成下方 SMTP 配置后设为 true。
+enabled = false
+
+# SMTP 服务器主机名（不要带协议或路径）。
+# 建议：QQ 邮箱填 smtp.qq.com，Gmail 填 smtp.gmail.com。
+smtp_host = ""
+
+# SMTP 端口。常用值：465（隐式 TLS）、587（STARTTLS）、25（明文）。
+smtp_port = 465
+
+# 连接安全方式："tls"（隐式 TLS，通常 465）、"starttls"（通常 587）、
+# "none"（明文，仅限可信的本地中继）。
+smtp_security = "tls"
+
+# SMTP 用户名。本地免认证中继可留空。
+smtp_username = ""
+
+# SMTP 密码或应用专用授权码。保存在本文件中，请确保仅 root 与
+# argus 用户组可读（权限 0640）。
+smtp_password = ""
+
+# 发件人地址，必须是 SMTP 服务器允许的地址。
+from = ""
+
+# 发件人显示名称。
+from_name = "Argus"
+
+# 一个或多个收件人地址。
+recipients = []
+
+# 邮件主题前缀。
+subject_prefix = "[Argus]"
+
+# SMTP 网络超时（秒）。
+# 建议：30。范围：5-300。
+timeout_secs = 30
+
+# 启用七牛云 Kodo 后，发送包含报告链接的简短邮件，而不是完整 HTML 报告。
+link_only_with_kodo = true
+
+# Kodo 上传失败时，回退为发送完整 HTML 报告邮件。
+fallback_to_full_email = true
+
+[kodo]
+# 将 HTML 报告上传到七牛云 Kodo，并通过邮件发送查看链接。
+enabled = false
+
+# 七牛云 API 凭证。
+access_key = ""
+secret_key = ""
+
+# 存储空间名称。
+bucket = ""
+
+# 存储空间绑定的公开域名或 CDN 域名，必须包含 https://。
+# 示例："https://cdn.example.com"。
+domain = ""
+
+# 七牛上传入口。大多数区域使用 https://upload.qiniup.com。
+upload_host = "https://upload.qiniup.com"
+
+# 对象键前缀（存储空间内的路径）。
+key_prefix = "argus/reports/"
+
+# 上传超时（秒）。
+# 建议：30。范围：5-300。
+timeout_secs = 30
+
+[alerts]
+# 报告分析使用的告警阈值。除特别说明外，数值单位为百分比。
+# 建议：按业务负载调整；默认值较为保守。
+cpu_warn_pct = 85.0
+cpu_critical_pct = 95.0
+memory_warn_pct = 85.0
+memory_critical_pct = 95.0
+disk_warn_pct = 80.0
+disk_critical_pct = 90.0
+bandwidth_warn_pct = 80.0
+bandwidth_critical_pct = 95.0
+load_warn_per_core = 1.5
+temperature_warn_c = 80.0
+temperature_critical_c = 90.0
+
+[reports]
+# 如果报告未能在计划时间发送（服务器关机、SMTP 故障等），
+# 启动时仅在迟到不超过该小时数时补发。
+# 建议：24。范围：0-168。
+catch_up_hours = 24
+
+# 报告发送计划。send_time 为周期结束后的第一天本地时间（HH:MM）。
+# 每种报告可独立开启或关闭。
+# 建议：开启日报 + 周报 + 月报 + 年报，其余按需开启。
+
+[reports.daily]
+enabled = true
+send_time = "08:00"
+
+[reports.weekly]
+enabled = true
+send_time = "08:00"
+
+[reports.semimonthly]
+enabled = false
+send_time = "08:00"
+
+[reports.monthly]
+enabled = true
+send_time = "08:00"
+
+[reports.quarterly]
+enabled = false
+send_time = "08:00"
+
+[reports.semiannual]
+enabled = false
+send_time = "08:00"
+
+[reports.annual]
+enabled = true
+send_time = "08:00"
