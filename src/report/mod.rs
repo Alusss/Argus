@@ -121,11 +121,12 @@ impl ReportKind {
                 }
             }
             ReportKind::Quarterly => {
-                let current_q_start = quarter_start(today);
-                candidates.push(current_q_start);
-                for _ in 0..2 {
-                    if let Some(prev) = current_q_start.checked_sub_months(Months::new(3)) {
-                        candidates.push(prev);
+                let mut cursor = quarter_start(today);
+                for _ in 0..3 {
+                    candidates.push(cursor);
+                    match cursor.checked_sub_months(Months::new(3)) {
+                        Some(prev) => cursor = prev,
+                        None => break,
                     }
                 }
             }

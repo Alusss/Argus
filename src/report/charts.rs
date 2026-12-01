@@ -34,6 +34,9 @@ pub struct Chart {
     pub key: &'static str,
     pub title: String,
     pub png: Vec<u8>,
+    /// Native pixel width of the PNG. The HTML <img> must not display a
+    /// compact chart wider than this, or the bitmap is upscaled and blurry.
+    pub px_width: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +60,18 @@ fn t(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
         Language::Zh => zh,
     }
 }
+
+// Legend labels are rendered *inside* the PNG by the embedded DejaVuSans font,
+// which has no CJK glyphs. Non-ASCII legend text would render as tofu boxes in
+// Chinese reports. These series names are universal technical abbreviations,
+// so keep them ASCII here; the full Chinese meaning is carried by the chart
+// title, which the HTML <div> renders with the reader's own CJK-capable font.
+const LEGEND_AVG: &str = "Average";
+const LEGEND_PEAK: &str = "Peak";
+const LEGEND_LOAD: &str = "Load (1m)";
+const LEGEND_TEMP: &str = "Temperature";
+const LEGEND_DOWNLOAD: &str = "Download (RX)";
+const LEGEND_UPLOAD: &str = "Upload (TX)";
 
 fn ensure_font() {
     // plotters keeps a process-wide font table. Registering from several test
@@ -83,12 +98,8 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
         if let Ok(png) = line_chart(
             &data.timeline.labels,
             &[
-                (
-                    t(lang, "Average", "平均"),
-                    data.timeline.cpu_avg.clone(),
-                    BLUE,
-                ),
-                (t(lang, "Peak", "峰值"), data.timeline.cpu_max.clone(), RED),
+                (LEGEND_AVG, data.timeline.cpu_avg.clone(), BLUE),
+                (LEGEND_PEAK, data.timeline.cpu_max.clone(), AMBER),
             ],
             Some(100.0),
             YFormat::Percent,
@@ -98,22 +109,15 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                 key: "cpu",
                 title: t(lang, "CPU usage", "CPU 使用率").to_string(),
                 png,
+                px_width: width,
             });
         }
 
         if let Ok(png) = line_chart(
             &data.timeline.labels,
             &[
-                (
-                    t(lang, "Average", "平均"),
-                    data.timeline.mem_avg.clone(),
-                    GREEN,
-                ),
-                (
-                    t(lang, "Peak", "峰值"),
-                    data.timeline.mem_max.clone(),
-                    AMBER,
-                ),
+                (LEGEND_AVG, data.timeline.mem_avg.clone(), GREEN),
+                (LEGEND_PEAK, data.timeline.mem_max.clone(), AMBER),
             ],
             Some(100.0),
             YFormat::Percent,
@@ -123,6 +127,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                 key: "memory",
                 title: t(lang, "Memory usage", "内存使用率").to_string(),
                 png,
+                px_width: width,
             });
         }
 
@@ -131,17 +136,14 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                 key: "network",
                 title: t(lang, "Public network traffic", "公网网络流量").to_string(),
                 png,
+                px_width: width,
             });
         }
 
         if !compact {
             if let Ok(png) = line_chart(
                 &data.timeline.labels,
-                &[(
-                    t(lang, "Load (1m)", "负载（1 分钟）"),
-                    data.timeline.load.clone(),
-                    ORANGE,
-                )],
+                &[(LEGEND_LOAD, data.timeline.load.clone(), ORANGE)],
                 None,
                 YFormat::Number,
                 (width, height),
@@ -150,6 +152,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                     key: "load",
                     title: t(lang, "System load", "系统负载").to_string(),
                     png,
+                    px_width: width,
                 });
             }
 
@@ -162,7 +165,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                     .collect();
                 if let Ok(png) = line_chart(
                     &data.timeline.labels,
-                    &[(t(lang, "Temperature", "温度"), values, RED)],
+                    &[(LEGEND_TEMP, values, RED)],
                     None,
                     YFormat::Number,
                     (width, height),
@@ -171,6 +174,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                         key: "temperature",
                         title: t(lang, "Temperature (°C)", "温度（°C）").to_string(),
                         png,
+                        px_width: width,
                     });
                 }
             }
@@ -183,6 +187,7 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
                 key: "disk",
                 title: t(lang, "Disk usage by mount", "各挂载点磁盘使用率").to_string(),
                 png,
+                px_width: WIDTH,
             });
         }
     }
@@ -320,7 +325,7 @@ fn network_chart(data: &ReportData, size: (u32, u32)) -> Result<Vec<u8>> {
                     SKY.filled(),
                 )
             }))?
-            .label(t(data.language, "Download", "下行"))
+            .label(LEGEND_DOWNLOAD)
             .legend(|(x, y)| Rectangle::new([(x, y - 5), (x + 14, y + 5)], SKY.filled()));
         chart
             .draw_series(tx.iter().enumerate().map(|(i, v)| {
@@ -329,7 +334,7 @@ fn network_chart(data: &ReportData, size: (u32, u32)) -> Result<Vec<u8>> {
                     PURPLE.filled(),
                 )
             }))?
-            .label(t(data.language, "Upload", "上行"))
+            .label(LEGEND_UPLOAD)
             .legend(|(x, y)| Rectangle::new([(x, y - 5), (x + 14, y + 5)], PURPLE.filled()));
 
         chart

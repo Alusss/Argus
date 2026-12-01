@@ -140,6 +140,7 @@ mod tests {
             key: "cpu",
             title: "CPU".into(),
             png: vec![1, 2, 3],
+            px_width: 960,
         };
         let prepared = prepare_email(&cfg, &data(), &[chart], None);
         assert!(prepared.html.contains("cid:argus-cpu"));
@@ -154,6 +155,7 @@ mod tests {
             key: "cpu",
             title: "CPU".into(),
             png: vec![1, 2, 3],
+            px_width: 960,
         };
         let prepared = prepare_email(&cfg, &data(), &[chart], Some("https://example.com/r.html"));
         assert!(prepared.html.contains("cid:argus-cpu"));
