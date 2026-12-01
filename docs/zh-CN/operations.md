@@ -115,5 +115,7 @@ Argus 不会用 0 填充缺失数据。
 
 - `/etc/argus.conf` 保持 `0640`，不要提交到仓库。
 - SMTP 与七牛凭据一旦出现在日志、聊天、issue 或 git 历史中，立即轮换。
+- 清理 git 历史后还要重建旧 Release 归档（归档内含 README）；GitHub 仍可能
+  通过旧 SHA 保留不可达对象，必要时联系 GitHub Support 清理。
 - 仓库中只使用 `example.com` 占位邮箱。
 - 贡献前阅读 `AGENTS.md`。

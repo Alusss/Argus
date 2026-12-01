@@ -126,7 +126,9 @@ Simplified Chinese locales produce Chinese reports.
 
 - Keep `/etc/argus.conf` at mode `0640`; never commit it.
 - Rotate SMTP and Qiniu credentials if they were exposed in logs, chat, issues or
-  git history.
+  git history. After rewriting history, rebuild old release archives (they
+  contain the README); GitHub may still retain unreachable objects by SHA, so
+  contact GitHub Support when a full purge is required.
 - Do not put real test mailboxes in the repository; use `example.com`
   placeholders.
 - Review `AGENTS.md` before contributing.
