@@ -93,8 +93,8 @@ enabled.
 - Confirm the kind is enabled in `[reports.*]`.
 - Remember that hourly reports cover the previous full hour.
 - Reports whose period began before installation are skipped by design.
-- `catch_up_hours` limits late delivery after downtime; `0` allows only five
-  minutes.
+- `catch_up_hours` limits late delivery of the most recent missed report after
+  downtime; older missed periods are not backfilled. `0` allows only five minutes.
 - `argus status` shows the next due time for every kind.
 
 ### Gaps in charts

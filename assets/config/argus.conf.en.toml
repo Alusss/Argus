@@ -284,9 +284,11 @@ temperature_warn_c = 80.0
 temperature_critical_c = 90.0
 
 [reports]
-# If a report cannot be sent at its scheduled time (server down, SMTP failure),
-# deliver it after startup only when it is at most this many hours late.
-# Suggested: 24. Range: 0-168. 0 sends only within 5 minutes of the due time.
+# If the most recent report was missed (server down, SMTP failure), deliver it
+# after startup only when it is at most this many hours late. Only the single
+# most recent period per report kind is sent on recovery; older missed periods
+# are not backfilled. Suggested: 24. Range: 0-168. 0 sends only within 5 minutes
+# of the due time.
 catch_up_hours = 24
 
 # Report schedules. send_time is local time (HH:MM) on the first day after the

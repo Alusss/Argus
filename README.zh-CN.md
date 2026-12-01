@@ -12,10 +12,6 @@ Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它�
 [配置](docs/zh-CN/configuration.md) · [运维](docs/zh-CN/operations.md) ·
 [开发](docs/zh-CN/development.md)
 
-项目文档：[架构](docs/zh-CN/architecture.md) ·
-[配置](docs/zh-CN/configuration.md) · [运维](docs/zh-CN/operations.md) ·
-[开发](docs/zh-CN/development.md)
-
 ## 为什么选择 Argus
 
 - **一个静态二进制文件。** 不需要数据库、Agent 或运行时依赖。
@@ -71,6 +67,13 @@ curl -fsSL .../install.sh | sudo bash -s -- --version vX.Y.Z
 从 [Releases](https://github.com/Alusss/Argus/releases) 下载对应架构的压缩包，然后：
 
 ```bash
+# 解压前先校验和（不匹配即中止）。
+sha256sum -c SHA256SUMS --ignore-missing
+# Release 归档与 SHA256SUMS 另附 cosign 无密钥签名。如需验证来源真实性，
+# 安装 cosign 后可执行：
+#   cosign verify-blob <archive>.tar.gz --signature <archive>.tar.gz.sig \
+#     --certificate <archive>.tar.gz.pem --certificate-identity-regexp '.*' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
 cd argus-<version>-x86_64-unknown-linux-musl
 sudo install -m 0755 argus /usr/local/bin/argus
@@ -135,8 +138,9 @@ systemctl status argus
 | 年报 | 上一个自然年 | 禁用 |
 
 时报仅使用 `send_time` 的分钟部分，例如 `"00:05"` 表示每小时第 5 分钟发送。
-所有计划使用配置的时区。`reports.catch_up_hours` 控制服务重启后错过多久的报告仍可
-补发（默认 24 小时）。周期开始时间早于首次安装时间的报告会被跳过。
+所有计划使用配置的时区。`reports.catch_up_hours` 控制服务重启后最近一期错过的报告
+迟到多久仍可补发（默认 24 小时）。恢复时每种报告只补发最近一期，更早的遗漏周期不回填。
+周期开始时间早于首次安装时间的报告会被跳过。
 
 ## 配置
 

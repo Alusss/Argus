@@ -98,7 +98,9 @@ them.
    are not retried.
 
 Reports whose period began before `installed_at` are skipped. `catch_up_hours`
-controls how late a missed report may still be delivered after a restart.
+controls how late the most recent missed report may still be delivered after a
+restart; only the latest period per kind is sent, older missed periods are not
+backfilled.
 
 ## Language
 

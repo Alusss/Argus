@@ -73,6 +73,13 @@ Download the archive for your architecture from
 [Releases](https://github.com/Alusss/Argus/releases), then:
 
 ```bash
+# Verify the checksum before extracting (fail closed on mismatch).
+sha256sum -c SHA256SUMS --ignore-missing
+# Release archives and SHA256SUMS are also cosign-signed (keyless). To verify
+# authenticity with cosign installed:
+#   cosign verify-blob <archive>.tar.gz --signature <archive>.tar.gz.sig \
+#     --certificate <archive>.tar.gz.pem --certificate-identity-regexp '.*' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
 cd argus-<version>-x86_64-unknown-linux-musl
 sudo install -m 0755 argus /usr/local/bin/argus
@@ -139,8 +146,9 @@ Each report contains:
 
 The hourly report uses only the minute part of `send_time`, so `"00:05"` means
 every hour at minute 5. All schedules use the configured timezone. `reports.catch_up_hours` controls how
-late a missed report may still be delivered after a restart (default 24 hours).
-Reports whose period began before the daemon was first installed are skipped.
+late the most recent missed report may still be delivered after a restart (default 24 hours).
+On recovery only the single latest period per report kind is sent; older missed periods are not
+backfilled. Reports whose period began before the daemon was first installed are skipped.
 
 ## Configuration
 
