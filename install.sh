@@ -108,6 +108,18 @@ fetch() {
     return 1
 }
 
+fetch_optional() {
+    url="$1"
+    out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 -o "$out" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --tries=1 --timeout=20 -O "$out" "$url"
+    else
+        return 1
+    fi
+}
+
 latest_version() {
     if [ -n "$VERSION" ]; then
         printf '%s\n' "${VERSION#v}"
@@ -142,7 +154,7 @@ fetch "$BASE/$TARBALL" "$TMP/$TARBALL" || die \
     "Download failed: $BASE/$TARBALL" \
     "下载失败：$BASE/$TARBALL"
 
-if fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null; then
+if fetch_optional "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"; then
     if command -v sha256sum >/dev/null 2>&1; then
         (cd "$TMP" && grep -F "  $TARBALL" SHA256SUMS | sha256sum -c - >/dev/null) || die \
             "Checksum verification failed." "校验和验证失败。"
