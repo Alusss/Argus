@@ -198,7 +198,7 @@ pub fn generate_report(
         kind = kind.config_name(),
         period = %period.key,
         path = %path.display(),
-        url = hosted_url.as_deref().unwrap_or(""),
+        hosted = hosted_url.is_some(),
         emailed,
         "report generated"
     );
@@ -248,25 +248,38 @@ impl Scheduler {
         let yesterday = today - Duration::days(1);
         let mut built = 0usize;
         for day in self.store.sample_days() {
+            let samples = self
+                .store
+                .read_day(day)
+                .with_context(|| format!("cannot read samples for {day}"))?;
             let has_summary = self.store.has_summary(day);
+            // A summary is stale when the sample file now holds more records
+            // than the summary was built from. This catches the case where a
+            // crash left a partial summary for a day that is no longer today
+            // or yesterday — which would otherwise never be rebuilt.
+            let stale = if has_summary {
+                let recorded = self
+                    .store
+                    .load_summary(day)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.samples)
+                    .unwrap_or(0);
+                samples.len() as u64 > recorded
+            } else {
+                true
+            };
             let rebuild = if day == today {
-                force_recent || !has_summary
+                force_recent || !has_summary || stale
             } else if day == yesterday {
                 // The last completed day feeds daily and longer reports.
                 // Always rebuild it at startup and at midnight so a shutdown
                 // before midnight cannot leave an incomplete summary in use.
                 true
             } else {
-                !has_summary
+                !has_summary || stale
             };
-            if !rebuild {
-                continue;
-            }
-            let samples = self
-                .store
-                .read_day(day)
-                .with_context(|| format!("cannot read samples for {day}"))?;
-            if samples.is_empty() {
+            if !rebuild || samples.is_empty() {
                 continue;
             }
             let summary = summarize_day(&self.cfg, day, &samples);

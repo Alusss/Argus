@@ -20,6 +20,11 @@ use self::cpu::CpuTimes;
 use self::disk::DiskCounters;
 use self::net::NetCounters;
 
+/// Interface kind classification reads only static config, but re-running it
+/// every tick is wasteful. Five minutes matches the network settings change
+/// cadence while keeping hot-plug detection responsive.
+const INTERFACE_CLASSIFY_SECS: u64 = 300;
+
 /// Last values of slow metrics, reused until their next refresh is due.
 #[derive(Default)]
 struct CachedMetrics {
@@ -138,7 +143,7 @@ impl Collector {
         };
         self.prev_disks = curr_disks;
 
-        if self.last_classify.elapsed().as_secs() >= 300 {
+        if self.last_classify.elapsed().as_secs() >= INTERFACE_CLASSIFY_SECS {
             self.kinds = net::classify_interfaces(&self.cfg.network);
             self.last_classify = Instant::now();
         }

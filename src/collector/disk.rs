@@ -233,14 +233,20 @@ pub fn disk_io_from(
     let dt_secs = (interval_ms.max(1) as f64) / 1000.0;
     let mut out = Vec::with_capacity(curr.len());
     for (name, now) in curr {
-        let old = prev.get(name).copied().unwrap_or_default();
-        let sectors_read = delta(now.sectors_read, old.sectors_read);
-        let sectors_written = delta(now.sectors_written, old.sectors_written);
-        let reads = delta(now.reads, old.reads);
-        let writes = delta(now.writes, old.writes);
-        let ms_io = delta(now.ms_io, old.ms_io);
-        let wait_ms = delta(now.ms_reading, old.ms_reading)
-            .saturating_add(delta(now.ms_writing, old.ms_writing));
+        // A newly seen disk has no baseline; treating its cumulative counters
+        // as a single interval would produce a false IO spike.
+        let (sectors_read, sectors_written, reads, writes, ms_io, wait_ms) = match prev.get(name) {
+            Some(old) => (
+                delta(now.sectors_read, old.sectors_read),
+                delta(now.sectors_written, old.sectors_written),
+                delta(now.reads, old.reads),
+                delta(now.writes, old.writes),
+                delta(now.ms_io, old.ms_io),
+                delta(now.ms_reading, old.ms_reading)
+                    .saturating_add(delta(now.ms_writing, old.ms_writing)),
+            ),
+            None => (0, 0, 0, 0, 0, 0),
+        };
         let ios = reads.saturating_add(writes);
         let util = (ms_io as f64 / (dt_secs * 1000.0) * 100.0).clamp(0.0, 100.0);
         let await_ms = if ios > 0 {

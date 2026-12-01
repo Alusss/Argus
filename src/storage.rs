@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,6 +19,55 @@ use crate::summary::DailySummary;
 
 const SAMPLE_MAGIC: &[u8; 8] = b"ARGUS1\n\0";
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Return the byte offset at which a sample file's last incomplete record begins,
+/// or `None` when the framing is clean. A kill/OOM between writing the 4-byte
+/// length prefix and the payload leaves a torn tail; appending after it would
+/// make every later record undecodable. Only a genuinely short final record is
+/// reported — corrupt bytes with a well-formed length are left for `read_day`
+/// to resynchronise past, so valid data is never truncated away.
+fn torn_tail_offset(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < SAMPLE_MAGIC.len() || &bytes[..SAMPLE_MAGIC.len()] != SAMPLE_MAGIC {
+        return None;
+    }
+    let mut offset = SAMPLE_MAGIC.len();
+    while offset + 4 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        if len == 0 || len > MAX_RECORD_BYTES {
+            return None;
+        }
+        let end = offset + 4 + len;
+        if end > bytes.len() {
+            return Some(offset);
+        }
+        offset = end;
+    }
+    // 1-3 leftover bytes cannot hold a length prefix: a torn tail too.
+    if offset < bytes.len() {
+        return Some(offset);
+    }
+    None
+}
+
+/// Scan forward from `start` for a record boundary that has a plausible length
+/// prefix and decodes into a `Sample`. Used to recover readable records that
+/// follow a torn/corrupt one; returns the offset of that record's length prefix.
+fn resync_sample_offset(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut candidate = start;
+    while candidate + 4 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[candidate..candidate + 4].try_into().unwrap()) as usize;
+        let payload_start = candidate + 4;
+        if len != 0
+            && len <= MAX_RECORD_BYTES
+            && payload_start + len <= bytes.len()
+            && rmp_serde::from_slice::<Sample>(&bytes[payload_start..payload_start + len]).is_ok()
+        {
+            return Some(candidate);
+        }
+        candidate += 1;
+    }
+    None
+}
 
 struct SampleWriter {
     date: NaiveDate,
@@ -148,16 +197,24 @@ impl Store {
 
     fn open_sample_file(&self, date: NaiveDate) -> Result<SampleWriter> {
         let path = self.sample_path(date);
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .mode(0o640)
             .open(&path)
             .with_context(|| format!("cannot open sample file {}", path.display()))?;
         let len = file.metadata()?.len();
         if len == 0 {
-            let mut f = &file;
-            f.write_all(SAMPLE_MAGIC)?;
+            file.write_all(SAMPLE_MAGIC)?;
+        } else {
+            let mut bytes = Vec::new();
+            file.seek(SeekFrom::Start(0))?;
+            file.read_to_end(&mut bytes)?;
+            if let Some(offset) = torn_tail_offset(&bytes) {
+                tracing::warn!(path = %path.display(), offset, "truncating torn sample tail");
+                file.set_len(offset as u64)?;
+            }
         }
         Ok(SampleWriter { date, file })
     }
@@ -185,6 +242,10 @@ impl Store {
             .write_all(&(encoded.len() as u32).to_le_bytes())?;
         writer.file.write_all(&encoded)?;
         writer.file.flush()?;
+        // Summaries/reports/state are fsynced via atomic_write. Sync samples too
+        // so a power loss cannot leave a newer summary than its source samples
+        // (sample intervals are >= 5s, so this is not a hot path).
+        writer.file.sync_all()?;
         Ok(())
     }
 
@@ -210,19 +271,27 @@ impl Store {
         let mut out = Vec::new();
         while offset + 4 <= bytes.len() {
             let len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-            offset += 4;
-            if len > MAX_RECORD_BYTES || offset + len > bytes.len() {
+            let payload_start = offset + 4;
+            if len > MAX_RECORD_BYTES || payload_start + len > bytes.len() {
                 tracing::warn!(path = %path.display(), offset, "ignoring truncated sample record");
                 break;
             }
-            match rmp_serde::from_slice::<Sample>(&bytes[offset..offset + len]) {
-                Ok(sample) => out.push(sample),
+            match rmp_serde::from_slice::<Sample>(&bytes[payload_start..payload_start + len]) {
+                Ok(sample) => {
+                    out.push(sample);
+                    offset = payload_start + len;
+                }
                 Err(err) => {
-                    tracing::warn!(path = %path.display(), offset, error = %err, "ignoring corrupt sample record");
-                    break;
+                    // A torn/corrupt record must not hide every later record.
+                    // Scan forward for the next well-formed, decodable record
+                    // boundary and resume from there.
+                    tracing::warn!(path = %path.display(), offset, error = %err, "resynchronising after corrupt sample record");
+                    match resync_sample_offset(&bytes, payload_start) {
+                        Some(next) => offset = next,
+                        None => break,
+                    }
                 }
             }
-            offset += len;
         }
         Ok(out)
     }
@@ -331,6 +400,11 @@ impl Store {
         let summary_cutoff =
             today - chrono::Duration::days(cfg.storage.summary_retention_days as i64 - 1);
 
+        // Deletion order follows the documented policy: reports first (hourly
+        // reports are the most numerous), then raw samples, then summaries.
+        // Samples are still only removed once a summary exists for that day.
+        report.reports_deleted = self.cleanup_reports(now, cfg.storage.report_retention_days);
+
         for date in self.sample_days() {
             if date >= sample_cutoff {
                 continue;
@@ -360,8 +434,6 @@ impl Store {
                 report.reasons.push("retention".into());
             }
         }
-
-        report.reports_deleted = self.cleanup_reports(now, cfg.storage.report_retention_days);
 
         if cfg.storage.max_size_mb > 0 {
             let limit = cfg.storage.max_size_mb.saturating_mul(1024 * 1024);
@@ -640,6 +712,94 @@ mod tests {
     }
 
     #[test]
+    fn torn_record_in_middle_does_not_hide_later_samples() {
+        let (_dir, store, _cfg) = store();
+        let mut s1 = Sample {
+            ts: 1_700_000_000,
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        s1.cpu.usage_pct = 11.0;
+        store.append_sample(&s1).unwrap();
+        let mut s2 = Sample {
+            ts: 1_700_000_010,
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        s2.cpu.usage_pct = 22.0;
+        store.append_sample(&s2).unwrap();
+        let date = store.date_of(s1.ts);
+
+        // Craft a corrupt record between two valid ones: a small length prefix
+        // whose payload is garbage (won't decode), followed by a valid record.
+        let mut s3 = Sample {
+            ts: 1_700_000_020,
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        s3.cpu.usage_pct = 33.0;
+        let encoded3 = rmp_serde::to_vec(&s3).unwrap();
+        {
+            let path = store.sample_path(date);
+            let data = std::fs::read(&path).unwrap();
+            let mut f = std::fs::File::create(&path).unwrap();
+            f.write_all(&data).unwrap();
+            // A corrupt record with a well-formed length but undecodable payload.
+            let garbage = [0xCCu8, 0xDD, 0xEE];
+            f.write_all(&(garbage.len() as u32).to_le_bytes()).unwrap();
+            f.write_all(&garbage).unwrap();
+            f.write_all(&(encoded3.len() as u32).to_le_bytes()).unwrap();
+            f.write_all(&encoded3).unwrap();
+        }
+
+        // The reader must recover all three valid records despite the corrupt one.
+        let samples = store.read_day(date).unwrap();
+        assert_eq!(
+            samples.len(),
+            3,
+            "readable records after a tear must survive"
+        );
+        assert!((samples[0].cpu.usage_pct - 11.0).abs() < f32::EPSILON);
+        assert!((samples[1].cpu.usage_pct - 22.0).abs() < f32::EPSILON);
+        assert!((samples[2].cpu.usage_pct - 33.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reopen_truncates_torn_tail_before_append() {
+        let (dir, store, cfg) = store();
+        let s = Sample {
+            ts: 1_700_000_000,
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        store.append_sample(&s).unwrap();
+        let date = store.date_of(s.ts);
+        let path = store.sample_path(date);
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(&[40, 0, 0, 0, 1, 2, 3]).unwrap();
+        drop(f);
+        drop(store);
+
+        // Reopening the store truncates the torn tail, so a fresh append is readable.
+        let store2 = Store::new(&cfg).unwrap();
+        let samples = store2.read_day(date).unwrap();
+        assert_eq!(samples.len(), 1);
+        // A second sample appended after truncation stays visible.
+        let mut s2 = Sample {
+            ts: 1_700_000_010,
+            interval_ms: 10_000,
+            ..Default::default()
+        };
+        s2.cpu.usage_pct = 44.0;
+        store2.append_sample(&s2).unwrap();
+        drop(store2);
+        let store3 = Store::new(&cfg).unwrap();
+        let samples = store3.read_day(date).unwrap();
+        assert_eq!(samples.len(), 2);
+        let _ = dir;
+    }
+
+    #[test]
     fn summary_roundtrip() {
         let (_dir, store, _cfg) = store();
         let summary = DailySummary::empty("2026-12-01");
@@ -684,6 +844,23 @@ mod tests {
         let report = store.cleanup(now, &cfg).unwrap();
         assert_eq!(report.samples_deleted, 1);
         assert!(!store.sample_path(old).exists());
+    }
+
+    #[test]
+    fn reports_are_listed_and_persisted() {
+        let (_dir, store, _cfg) = store();
+        let path = store
+            .save_report("daily", "2026-11-30", "<html>report</html>")
+            .unwrap();
+        assert!(path.exists());
+        assert_eq!(path, store.report_path("daily", "2026-11-30"));
+        let listed = store.report_files();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].1, path);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "<html>report</html>"
+        );
     }
 
     #[test]

@@ -182,11 +182,19 @@ pub fn net_from(
     let mut interfaces = Vec::with_capacity(curr.len());
     let mut totals = NetTotals::default();
     for (name, now) in curr {
-        let old = prev.get(name).copied().unwrap_or_default();
-        let rx_bytes = delta(now.rx_bytes, old.rx_bytes);
-        let tx_bytes = delta(now.tx_bytes, old.tx_bytes);
-        let rx_packets = delta(now.rx_packets, old.rx_packets);
-        let tx_packets = delta(now.tx_packets, old.tx_packets);
+        // A newly seen interface (hot-plug, first sample after start) has no
+        // baseline. Reporting the cumulative counter as one interval's traffic
+        // would create a false bandwidth spike, so emit a zero rate for this
+        // cycle; the counter itself is still recorded for the next delta.
+        let (rx_bytes, tx_bytes, rx_packets, tx_packets) = match prev.get(name) {
+            Some(old) => (
+                delta(now.rx_bytes, old.rx_bytes),
+                delta(now.tx_bytes, old.tx_bytes),
+                delta(now.rx_packets, old.rx_packets),
+                delta(now.tx_packets, old.tx_packets),
+            ),
+            None => (0, 0, 0, 0),
+        };
         let iface = NetIface {
             name: name.clone(),
             kind: kinds.get(name).copied().unwrap_or(IfaceKind::Unknown),
