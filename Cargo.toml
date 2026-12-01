@@ -19,7 +19,7 @@ chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 hmac = "0.12"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "rustls-tls", "smtp-transport"] }
-nix = { version = "0.30", features = ["fs", "hostname", "net", "signal", "term", "user"] }
+nix = { version = "0.32", features = ["fs", "hostname", "net", "signal", "term", "user"] }
 plotters = { version = "0.3", default-features = false, features = ["ab_glyph", "area_series", "bitmap_backend", "full_palette", "line_series", "point_series"] }
 png = "0.17"
 rmp-serde = "1"
