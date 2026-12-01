@@ -139,7 +139,7 @@ latest_version() {
 
 VERSION="$(latest_version || true)"
 if [ -z "$VERSION" ]; then
-    die "Cannot determine the latest release. Set ARGUS_VERSION=v0.1.0 and retry." \
+    die "Cannot determine the latest release. Set ARGUS_VERSION=vX.Y.Z and retry." \
         "无法获取最新版本。请设置 ARGUS_VERSION=v0.1.0 后重试。"
 fi
 say "Version: $VERSION" "版本：$VERSION"

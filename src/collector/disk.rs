@@ -112,15 +112,38 @@ fn stat_mount(entry: &MountEntry) -> Option<DiskUsage> {
     })
 }
 
+fn dedupe_mounts(mut mounts: Vec<DiskUsage>) -> Vec<DiskUsage> {
+    // Bind mounts (for example the private /var/tmp systemd creates when
+    // PrivateTmp=yes) report identical filesystem statistics. Keep the
+    // shortest mount path so the real mount point wins.
+    mounts.sort_by(|a, b| {
+        a.mount
+            .len()
+            .cmp(&b.mount.len())
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    let mut seen = HashSet::new();
+    mounts.retain(|m| {
+        seen.insert((
+            m.device.clone(),
+            m.fs.clone(),
+            m.total_bytes,
+            m.used_bytes,
+            m.avail_bytes,
+        ))
+    });
+    mounts.sort_by(|a, b| a.mount.cmp(&b.mount));
+    mounts
+}
+
 pub fn read_disk_usage(cfg: &CollectConfig) -> Vec<DiskUsage> {
-    let mut out: Vec<DiskUsage> = read_mounts()
+    let mounts: Vec<DiskUsage> = read_mounts()
         .into_iter()
         .filter(|m| !PSEUDO_FILESYSTEMS.contains(&m.fs.as_str()))
         .filter(|m| !matches_any(&cfg.mount_exclude, &m.mount))
         .filter_map(|m| stat_mount(&m))
         .collect();
-    out.sort_by(|a, b| a.mount.cmp(&b.mount));
-    out
+    dedupe_mounts(mounts)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -293,6 +316,31 @@ mod tests {
         let reset = HashMap::from([("sda".to_string(), DiskCounters::default())]);
         let io = disk_io_from(&curr, &reset, 10_000);
         assert_eq!(io[0].read_bps, 0.0);
+    }
+
+    #[test]
+    fn dedupes_bind_mounts_of_the_same_filesystem() {
+        let usage = |mount: &str, total: u64, used: u64| DiskUsage {
+            mount: mount.to_string(),
+            device: "/dev/vda3".to_string(),
+            fs: "ext4".to_string(),
+            total_bytes: total,
+            used_bytes: used,
+            avail_bytes: total - used,
+            usage_pct: 0.0,
+            inodes_total: 0,
+            inodes_used: 0,
+            inode_usage_pct: 0.0,
+        };
+        let mounts = vec![
+            usage("/var/tmp", 100, 40),
+            usage("/", 100, 40),
+            usage("/boot/efi", 100, 10),
+            usage("/srv", 100, 50),
+        ];
+        let out = dedupe_mounts(mounts);
+        let names: Vec<&str> = out.iter().map(|m| m.mount.as_str()).collect();
+        assert_eq!(names, vec!["/", "/boot/efi", "/srv"]);
     }
 
     #[test]
