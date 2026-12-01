@@ -61,7 +61,7 @@ jobs:
           sha256sum "$NAME.tar.gz" > "SHA256SUMS-$TARGET"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: argus-${{ matrix.target }}
           path: |
