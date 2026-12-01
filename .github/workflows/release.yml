@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross
+        uses: taiki-e/install-action@cross
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build static binary
+        run: cross build --release --target ${{ matrix.target }}
+
+      - name: Package release archive
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARGET="${{ matrix.target }}"
+          NAME="argus-$VERSION-$TARGET"
+          mkdir -p "dist/$NAME/config"
+          cp "target/$TARGET/release/argus" "dist/$NAME/"
+          cp packaging/argus.service "dist/$NAME/"
+          cp assets/config/argus.conf.en.toml "dist/$NAME/config/"
+          cp assets/config/argus.conf.zh.toml "dist/$NAME/config/"
+          cp install.sh install-cn.sh uninstall.sh README.md README.zh-CN.md LICENSE "dist/$NAME/"
+          chmod +x "dist/$NAME/argus" "dist/$NAME/install.sh" "dist/$NAME/install-cn.sh" "dist/$NAME/uninstall.sh"
+          tar -czf "$NAME.tar.gz" -C dist "$NAME"
+          sha256sum "$NAME.tar.gz" > "SHA256SUMS-$TARGET"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-${{ matrix.target }}
+          path: |
+            argus-*.tar.gz
+            SHA256SUMS-${{ matrix.target }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          set -euo pipefail
+          cat artifacts/SHA256SUMS-* > artifacts/SHA256SUMS
+          cat artifacts/SHA256SUMS
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true
