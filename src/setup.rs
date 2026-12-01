@@ -6,7 +6,9 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use chrono_tz::Tz;
 
-use crate::config::{ensure_dirs, init_config, set_config_value, Config, Language, SmtpSecurity};
+use crate::config::{
+    detect_timezone, ensure_dirs, init_config, set_config_value, Config, Language, SmtpSecurity,
+};
 
 fn tr(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
     match lang {
@@ -144,6 +146,26 @@ impl Prompter {
         }
     }
 
+    /// Read a sensitive value without echoing it. Unlike `secret`, this keeps
+    /// the existing value when the user presses Enter, so it can be used for
+    /// fields that must be non-empty (e.g. the Kodo Access Key).
+    fn secret_or_existing(&self, label: &str, existing: &str) -> Result<String> {
+        let has_existing = !existing.is_empty();
+        let entered = self.secret(label, has_existing)?;
+        if entered.is_empty() {
+            if !has_existing && self.interactive {
+                println!(
+                    "{}",
+                    tr(self.lang, "This value is required.", "该项不能为空。")
+                );
+                return self.secret_or_existing(label, existing);
+            }
+            Ok(existing.to_string())
+        } else {
+            Ok(entered)
+        }
+    }
+
     fn secret(&self, label: &str, has_existing: bool) -> Result<String> {
         if !self.interactive {
             return Ok(String::new());
@@ -216,21 +238,6 @@ fn choose_language() -> Result<Language> {
             _ => println!("Please enter 1 or 2. / 请输入 1 或 2。"),
         }
     }
-}
-
-fn detect_timezone() -> String {
-    if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
-        let name = text.trim();
-        if name.parse::<Tz>().is_ok() {
-            return name.to_string();
-        }
-    }
-    if let Ok(name) = std::env::var("TZ") {
-        if name.parse::<Tz>().is_ok() {
-            return name;
-        }
-    }
-    "Asia/Shanghai".to_string()
 }
 
 fn toml_string(value: &str) -> String {
@@ -362,6 +369,33 @@ fn configure_email(p: &Prompter, path: &Path, cfg: &mut Config) -> Result<()> {
         },
     )?;
 
+    // Validate the complete staged configuration in memory before writing any
+    // key to disk. Otherwise a bad `from`/recipient would be caught only by the
+    // final Config::load, after earlier fields were already persisted, leaving
+    // a half-written configuration.
+    {
+        let mut staged = cfg.clone();
+        staged.email.enabled = true;
+        staged.email.smtp_host = host.clone();
+        staged.email.smtp_port = port;
+        staged.email.smtp_security = security;
+        staged.email.smtp_username = username.clone();
+        if !password.is_empty() {
+            staged.email.smtp_password = password.clone();
+        }
+        staged.email.from = from.clone();
+        staged.email.from_name = from_name.clone();
+        staged.email.recipients = recipients.clone();
+        staged.email.subject_prefix = subject_prefix.clone();
+        if let Err(err) = staged.validate() {
+            let msg = match lang {
+                Language::En => format!("Invalid email settings: {err}. Nothing was written."),
+                Language::Zh => format!("邮件设置无效：{err}。未写入任何内容。"),
+            };
+            bail!("{msg}");
+        }
+    }
+
     set_string(path, "email.smtp_host", &host)?;
     set(path, "email.smtp_port", &port.to_string())?;
     set_string(
@@ -425,7 +459,10 @@ fn configure_kodo(p: &Prompter, path: &Path, cfg: &mut Config) -> Result<()> {
             "七牛云 Kodo（可选，上传 HTML 报告并邮件发送链接）"
         )
     );
-    let access_key = p.required(tr(lang, "Access Key", "Access Key"), &cfg.kodo.access_key)?;
+    // The Access Key is a credential: read it without terminal echo and never
+    // display the stored value as a prompt default (it would leak into scrollback).
+    let access_key =
+        p.secret_or_existing(tr(lang, "Access Key", "Access Key"), &cfg.kodo.access_key)?;
     let has_secret = !cfg.kodo.secret_key.is_empty();
     let secret_key = p.secret(tr(lang, "Secret Key", "Secret Key"), has_secret)?;
     let bucket = p.required(tr(lang, "Bucket", "存储空间"), &cfg.kodo.bucket)?;
@@ -839,10 +876,9 @@ pub fn check(config_path: &Path) -> Result<bool> {
     }
     println!("[ OK ] delivery mode {}", cfg.delivery_mode().as_str());
     if cfg.delivery_mode().uses_kodo() {
-        println!(
-            "[ OK ] Kodo bucket {} at {}",
-            cfg.kodo.bucket, cfg.kodo.domain
-        );
+        // Bucket name and bound domain are private; do not print them in
+        // check/status output. Report only that Kodo is configured.
+        println!("[ OK ] Kodo configured");
     }
     for kind in crate::report::ReportKind::ALL {
         let schedule = cfg.report_schedule(kind);

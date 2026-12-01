@@ -359,6 +359,26 @@ impl NetworkConfig {
     }
 }
 
+/// A URL is safe for transmitting credentials or publishing report links only
+/// over HTTPS. Loopback HTTP is allowed for local development/debugging.
+fn is_secure_url(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    if !url.starts_with("http://") {
+        return false;
+    }
+    let rest = &url["http://".len()..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+    .to_ascii_lowercase();
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 fn mbps_to_bps(mbps: f64) -> Option<f64> {
     if mbps > 0.0 {
         Some(mbps * 1_000_000.0 / 8.0)
@@ -554,6 +574,27 @@ fn parse_send_time(value: &str) -> Result<NaiveTime> {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
+        // The config holds SMTP credentials and Kodo AK/SK. Refuse to load a
+        // world-readable or world-writable file: an editor created under umask
+        // 022 silently yields 0644, exposing secrets to every local user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(path) {
+                let mode = meta.permissions().mode() & 0o777;
+                // Reject only world-accessible files (the "other" bits). 0640
+                // is the intended mode and is group-readable by design, so it
+                // must pass; 0644 (world-readable) must fail.
+                if mode & 0o006 != 0 {
+                    anyhow::bail!(
+                        "insecure permissions 0o{:o} on {}; expected 0o640 (run: chmod 640 {})",
+                        mode,
+                        path.display(),
+                        path.display()
+                    );
+                }
+            }
+        }
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read configuration file {}", path.display()))?;
         let cfg: Config =
@@ -792,6 +833,14 @@ impl Config {
             if !(5..=300).contains(&self.email.timeout_secs) {
                 bail!("email.timeout_secs must be between 5 and 300");
             }
+            // smtp_security = "none" uses a dangerous, unencrypted transport.
+            // Sending AUTH credentials over it would leak the password or
+            // app-specific authorization code in clear text.
+            if self.email.smtp_security == SmtpSecurity::None
+                && !self.email.smtp_password.is_empty()
+            {
+                bail!("email.smtp_password is set while smtp_security = \"none\"; refusing to send credentials over an unencrypted connection");
+            }
         }
         if self.delivery_mode().uses_kodo() {
             if self.kodo.access_key.trim().is_empty()
@@ -805,8 +854,16 @@ impl Config {
             {
                 bail!("kodo.domain must start with http:// or https://");
             }
+            if !is_secure_url(&self.kodo.domain) {
+                bail!("kodo.domain must use https:// (plain http:// is only allowed for localhost/127.0.0.1)");
+            }
             if self.kodo.upload_host.trim().is_empty() {
                 bail!("kodo.upload_host must not be empty");
+            }
+            // The upload token carries the AK and an HMAC signature; sending it
+            // over plain HTTP would expose valid upload credentials.
+            if !is_secure_url(&self.kodo.upload_host) {
+                bail!("kodo.upload_host must use https:// (plain http:// is only allowed for localhost/127.0.0.1)");
             }
             if !(5..=300).contains(&self.kodo.timeout_secs) {
                 bail!("kodo.timeout_secs must be between 5 and 300");
@@ -890,9 +947,13 @@ impl Config {
 pub fn system_language() -> Language {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(key) {
-            if !value.trim().is_empty() {
-                return language_from_locale(&value);
+            let trimmed = value.trim();
+            // systemd and minimal shells commonly set LC_ALL=C, which must not
+            // short-circuit a real LANG=zh_CN or the system locale file.
+            if trimmed.is_empty() || trimmed == "C" || trimmed == "POSIX" {
+                continue;
             }
+            return language_from_locale(trimmed);
         }
     }
     // systemd services often run without the interactive environment; the
@@ -934,6 +995,32 @@ fn validate_email(field: &str, value: &str) -> Result<()> {
         .with_context(|| format!("{field} contains an invalid email address '{value}'"))
 }
 
+/// Detect the host IANA timezone from common Linux sources. Falls back to UTC,
+/// which is neutral and correct for servers in any region.
+pub fn detect_timezone() -> String {
+    if let Ok(text) = fs::read_to_string("/etc/timezone") {
+        let name = text.trim();
+        if name.parse::<Tz>().is_ok() {
+            return name.to_string();
+        }
+    }
+    if let Ok(name) = fs::read_link("/etc/localtime") {
+        let s = name.to_string_lossy();
+        if let Some(pos) = s.find("zoneinfo/") {
+            let candidate = &s[pos + "zoneinfo/".len()..];
+            if candidate.parse::<Tz>().is_ok() {
+                return candidate.to_string();
+            }
+        }
+    }
+    if let Ok(name) = std::env::var("TZ") {
+        if name.parse::<Tz>().is_ok() {
+            return name;
+        }
+    }
+    "UTC".to_string()
+}
+
 /// Write a fresh, fully commented configuration file.
 pub fn init_config(path: &Path, language: Language, force: bool) -> Result<()> {
     if path.exists() && !force {
@@ -946,9 +1033,17 @@ pub fn init_config(path: &Path, language: Language, force: bool) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let body = Config::template(language);
+    // Templates ship with a placeholder timezone; replace it with the detected
+    // host timezone so non-interactive installs ("argus init") never schedule
+    // reports in a region the operator never chose.
+    let detected = detect_timezone();
+    let body = Config::template(language).replacen(
+        "timezone = \"Asia/Shanghai\"",
+        &format!("timezone = \"{detected}\""),
+        1,
+    );
     // Validate before writing so a broken template can never be installed.
-    Config::from_toml(body).context("generated configuration template is invalid")?;
+    Config::from_toml(&body).context("generated configuration template is invalid")?;
     atomic_write(path, body.as_bytes(), 0o640)
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
@@ -1072,10 +1167,19 @@ pub fn ensure_dirs(cfg: &Config) -> Result<()> {
     ] {
         fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create directory {}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // create_dir_all honours umask (often 022 -> 0755); reports contain
+            // host metrics and must not be listable by other local users.
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
     }
     if let Some(parent) = cfg.logging.file.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create log directory {}", parent.display()))?;
+        // Never chmod a shared system directory such as /var/log; only the
+        // data directories owned by Argus are tightened.
     }
     Ok(())
 }
@@ -1261,6 +1365,39 @@ mod tests {
         assert!(set_config_value(&path, "storage.sample_interval_secs", "1").is_err());
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.storage.sample_interval_secs, 10);
+    }
+
+    #[test]
+    fn secure_url_policy() {
+        assert!(is_secure_url("https://cdn.example.com/reports"));
+        assert!(is_secure_url("http://localhost:8080/report"));
+        assert!(is_secure_url("http://127.0.0.1:8080/report"));
+        assert!(is_secure_url("http://[::1]:8080/report"));
+        assert!(!is_secure_url("http://cdn.example.com/report"));
+        assert!(!is_secure_url("ftp://cdn.example.com/report"));
+        assert!(!is_secure_url("cdn.example.com/report"));
+    }
+
+    #[test]
+    fn init_config_uses_detected_timezone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("argus.conf");
+        init_config(&path, Language::En, false).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.general.timezone, detect_timezone());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_readable_config_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("argus.conf");
+        fs::write(&path, TEMPLATE_EN).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Config::load(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(Config::load(&path).is_ok());
     }
 
     #[test]

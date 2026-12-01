@@ -140,7 +140,7 @@ latest_version() {
 VERSION="$(latest_version || true)"
 if [ -z "$VERSION" ]; then
     die "Cannot determine the latest release. Set ARGUS_VERSION=vX.Y.Z and retry." \
-        "无法获取最新版本。请设置 ARGUS_VERSION=v0.1.0 后重试。"
+        "无法获取最新版本。请设置 ARGUS_VERSION=vX.Y.Z 后重试。"
 fi
 say "Version: $VERSION" "版本：$VERSION"
 
@@ -154,16 +154,21 @@ fetch "$BASE/$TARBALL" "$TMP/$TARBALL" || die \
     "Download failed: $BASE/$TARBALL" \
     "下载失败：$BASE/$TARBALL"
 
-if fetch_optional "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"; then
-    if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$TMP" && grep -F "  $TARBALL" SHA256SUMS | sha256sum -c - >/dev/null) || die \
-            "Checksum verification failed." "校验和验证失败。"
-        say "Checksum verified." "校验和已验证。"
-    fi
-else
-    say "Warning: SHA256SUMS not available; skipping checksum." \
-        "警告：未找到 SHA256SUMS，跳过校验。"
+# A release binary holds SMTP/Kodo credentials, so checksum verification is
+# mandatory: never install a binary whose checksum cannot be verified.
+if ! command -v sha256sum >/dev/null 2>&1; then
+    die "sha256sum is required to verify the download." "需要 sha256sum 来验证下载文件。"
 fi
+if ! fetch_optional "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"; then
+    die "Cannot download SHA256SUMS from $BASE/SHA256SUMS; refusing to install an unverified binary." \
+        "无法从 $BASE/SHA256SUMS 下载校验和；拒绝安装未经验证的二进制文件。"
+fi
+if ! grep -Fq "  $TARBALL" "$TMP/SHA256SUMS"; then
+    die "SHA256SUMS has no entry for $TARBALL." "SHA256SUMS 中没有 $TARBALL 的条目。"
+fi
+(cd "$TMP" && grep -F "  $TARBALL" SHA256SUMS | sha256sum -c - >/dev/null) || die \
+    "Checksum verification failed; refusing to install." "校验和验证失败；拒绝安装。"
+say "Checksum verified." "校验和已验证。"
 
 tar -xzf "$TMP/$TARBALL" -C "$TMP"
 SRC="$TMP/argus-$VERSION-$TARGET"

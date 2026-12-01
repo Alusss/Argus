@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Secret scanning must see full history, not a shallow clone.
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -22,6 +25,15 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Secret scan
+        run: bash scripts/check-secrets.sh --all
+
+      - name: Verify installer checksum pin
+        run: |
+          PIN="$(grep -oP 'ARGUS_INSTALLER_SHA256:-\K[0-9a-f]{64}' install-cn.sh)"
+          ACTUAL="$(sha256sum install.sh | cut -d' ' -f1)"
+          [ "$PIN" = "$ACTUAL" ] || { echo "install-cn.sh pin is stale"; exit 1; }
 
       - name: Check formatting
         run: cargo fmt --all --check

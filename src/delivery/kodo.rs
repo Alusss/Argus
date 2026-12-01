@@ -39,7 +39,20 @@ pub fn upload_token(
 
 /// Deterministic object key for a report.
 pub fn object_key(cfg: &Config, data: &ReportData) -> String {
-    let prefix = cfg.kodo.key_prefix.trim().trim_matches('/');
+    // Sanitize every configured prefix segment, not just trim slashes: a
+    // crafted prefix could otherwise inject quotes/CRLF into the key and into
+    // the multipart Content-Disposition filename.
+    let raw_prefix = cfg.kodo.key_prefix.trim().trim_matches('/');
+    let prefix = if raw_prefix.is_empty() {
+        String::new()
+    } else {
+        raw_prefix
+            .split('/')
+            .filter(|seg| !seg.is_empty())
+            .map(sanitize_key_segment)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
     let host = sanitize_key_segment(&data.hostname);
     let kind = data.kind.config_name();
     let period = sanitize_key_segment(&data.period.key);

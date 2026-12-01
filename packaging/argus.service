@@ -15,16 +15,26 @@ TimeoutStopSec=30s
 # Adjust ReadWritePaths if general.data_dir or logging.file are changed.
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+# The daemon needs no capabilities: it only reads /proc and /sys, writes its
+# data/log files, and makes outbound TCP connections.
+CapabilityBoundingSet=
+UMask=0077
+# Only the data directory and log directory are writable. Narrow this to the
+# exact log path only after ensuring it exists at service start.
 ReadWritePaths=-/var/lib/argus -/var/log
 
 [Install]

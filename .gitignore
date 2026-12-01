@@ -31,3 +31,7 @@ argus-test*.toml
 .env
 .env.*
 !.env.example
+
+# Local review artifacts, not project sources.
+.workbuddy/
+deliverables/

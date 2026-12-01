@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use chrono::Local;
+use chrono::{Local, Utc};
+use chrono_tz::Tz;
 use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::fmt::writer::MakeWriter;
 use tracing_subscriber::prelude::*;
@@ -172,6 +173,17 @@ pub fn parse_level(value: &str) -> Result<tracing::Level> {
     }
 }
 
+/// Log timestamps use the same configured timezone as reports and schedules,
+/// so log lines line up with report time axes on container/cross-region hosts.
+struct ConfigTimer(Tz);
+
+impl FormatTime for ConfigTimer {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        let now = Utc::now().with_timezone(&self.0);
+        write!(w, "{}", now.format("%Y-%m-%dT%H:%M:%S%.3f%:z"))
+    }
+}
+
 struct LocalTimer;
 
 impl FormatTime for LocalTimer {
@@ -183,6 +195,7 @@ impl FormatTime for LocalTimer {
 /// Initialize the daemon log file.
 pub fn init_file(cfg: &Config) -> Result<()> {
     let level = parse_level(&cfg.logging.level)?;
+    let tz = cfg.tz()?;
     let max_bytes = cfg.logging.max_size_mb.saturating_mul(1024 * 1024);
     let writer = RotatingWriter::new(
         &cfg.logging.file,
@@ -197,7 +210,7 @@ pub fn init_file(cfg: &Config) -> Result<()> {
                 .with_ansi(false)
                 .with_target(true)
                 .with_thread_names(false)
-                .with_timer(LocalTimer)
+                .with_timer(ConfigTimer(tz))
                 .compact(),
         )
         .with(tracing_subscriber::filter::LevelFilter::from_level(level))

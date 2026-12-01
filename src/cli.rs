@@ -330,7 +330,11 @@ fn run_test_email(config_path: &Path, to: Vec<String>) -> Result<()> {
         cfg.email.recipients = to;
     }
     crate::delivery::email::send_test(&cfg)?;
-    println!("Test email sent to {}", cfg.email.recipients.join(", "));
+    // Recipient addresses are private; report only how many were used.
+    println!(
+        "Test email sent to {} recipient(s)",
+        cfg.email.recipients.len()
+    );
     Ok(())
 }
 
@@ -496,7 +500,8 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
     println!(
         "Kodo:       {}",
         if cfg.delivery_mode().uses_kodo() {
-            format!("enabled ({})", cfg.kodo.bucket)
+            // Bucket name is private information; status shows only on/off.
+            "enabled".to_string()
         } else {
             "disabled".to_string()
         }
