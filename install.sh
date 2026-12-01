@@ -88,13 +88,24 @@ fi
 fetch() {
     url="$1"
     out="$2"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fL --retry 3 --connect-timeout 15 -o "$out" "$url"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$out" "$url"
-    else
-        die "curl or wget is required." "需要 curl 或 wget。"
-    fi
+    attempt=1
+    while [ "$attempt" -le 5 ]; do
+        if command -v curl >/dev/null 2>&1; then
+            if curl -fL --retry 2 --connect-timeout 15 -o "$out" "$url"; then
+                return 0
+            fi
+        elif command -v wget >/dev/null 2>&1; then
+            if wget -q --tries=3 --timeout=30 -O "$out" "$url"; then
+                return 0
+            fi
+        else
+            die "curl or wget is required." "需要 curl 或 wget。"
+        fi
+        say "Download failed, retrying ($attempt/5) ..." "下载失败，正在重试（$attempt/5）..."
+        sleep $((attempt * 3))
+        attempt=$((attempt + 1))
+    done
+    return 1
 }
 
 latest_version() {

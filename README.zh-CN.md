@@ -38,7 +38,9 @@ curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/install.sh | sudo
 ### 一键安装（中国，ghproxy.net）
 
 ```bash
-curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Alusss/Argus/main/install-cn.sh | sudo bash
+curl -fsSL --retry 3 -o /tmp/argus-install.sh \
+  https://ghproxy.net/https://raw.githubusercontent.com/Alusss/Argus/main/install-cn.sh
+sudo bash /tmp/argus-install.sh
 ```
 
 安装程序会先询问语言，再询问是否现在配置邮件。如果跳过邮件，守护进程仍会运行，

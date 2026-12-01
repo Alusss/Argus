@@ -17,10 +17,28 @@ trap 'rm -f "$TMP"' EXIT
 URL="$MIRROR/https://raw.githubusercontent.com/$REPO/main/install.sh"
 
 echo "Fetching installer via $MIRROR ..."
-if command -v curl >/dev/null 2>&1; then
-    curl -fL --retry 3 --connect-timeout 15 -o "$TMP" "$URL"
-else
-    wget -q -O "$TMP" "$URL"
+ok=0
+attempt=1
+while [ "$attempt" -le 5 ]; do
+    if command -v curl >/dev/null 2>&1; then
+        if curl -fL --retry 2 --connect-timeout 15 -o "$TMP" "$URL"; then
+            ok=1
+            break
+        fi
+    else
+        if wget -q --tries=3 --timeout=30 -O "$TMP" "$URL"; then
+            ok=1
+            break
+        fi
+    fi
+    echo "Download failed, retrying ($attempt/5) ..."
+    sleep $((attempt * 3))
+    attempt=$((attempt + 1))
+done
+
+if [ "$ok" -ne 1 ]; then
+    echo "Cannot download the installer from $URL" >&2
+    exit 1
 fi
 
 bash "$TMP" "$@"

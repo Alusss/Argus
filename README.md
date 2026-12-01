@@ -42,7 +42,9 @@ curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/install.sh | sudo
 ### One-click (China, ghproxy.net)
 
 ```bash
-curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Alusss/Argus/main/install-cn.sh | sudo bash
+curl -fsSL --retry 3 -o /tmp/argus-install.sh \
+  https://ghproxy.net/https://raw.githubusercontent.com/Alusss/Argus/main/install-cn.sh
+sudo bash /tmp/argus-install.sh
 ```
 
 The installer asks for the language first, then whether to configure email now.
