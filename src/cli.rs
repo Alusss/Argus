@@ -242,11 +242,10 @@ fn resolve_period(
     tz: &chrono_tz::Tz,
 ) -> Result<Period> {
     if kind == ReportKind::Hourly {
-        let start =
-            chrono::NaiveDateTime::parse_from_str(key, "%Y-%m-%dT%H").with_context(|| {
-                format!("invalid hourly period key '{key}' (expected YYYY-MM-DDTHH)")
-            })?;
-        return ReportKind::period_at_hour(start.date(), start.hour(), tz, lang)
+        let (date, hour) = ReportKind::parse_hourly_key(key).with_context(|| {
+            format!("invalid hourly period key '{key}' (expected YYYY-MM-DDTHH)")
+        })?;
+        return ReportKind::period_at_hour(date, hour, tz, lang)
             .with_context(|| format!("invalid hourly period key '{key}'"));
     }
     for offset in 0..=1100 {

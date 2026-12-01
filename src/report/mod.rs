@@ -376,6 +376,17 @@ impl ReportKind {
         let start = local_datetime(date, NaiveTime::from_hms_opt(hour, 0, 0)?, tz)?;
         Some(ReportKind::Hourly.period_for(start + Duration::hours(1), lang))
     }
+
+    /// Parse a compact hourly period key (`YYYY-MM-DDTHH`).
+    pub fn parse_hourly_key(key: &str) -> Option<(NaiveDate, u32)> {
+        if key.len() != 13 {
+            return None;
+        }
+        let (date, hour) = key.split_once('T')?;
+        let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+        let hour: u32 = hour.parse().ok()?;
+        (hour < 24).then_some((date, hour))
+    }
 }
 
 impl fmt::Display for ReportKind {
@@ -617,6 +628,20 @@ mod tests {
                 at(2026, 12, 1, 15, 0).timestamp()
             ))
         );
+    }
+
+    #[test]
+    fn parses_compact_hourly_keys() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        assert_eq!(
+            ReportKind::parse_hourly_key("2026-12-01T07"),
+            Some((date, 7))
+        );
+        assert_eq!(ReportKind::parse_hourly_key("2026-12-01T00"), Some((date, 0)));
+        assert_eq!(ReportKind::parse_hourly_key("2026-12-01T24"), None);
+        assert_eq!(ReportKind::parse_hourly_key("2026-12-01T7"), None);
+        assert_eq!(ReportKind::parse_hourly_key("2026-12-01"), None);
+        assert_eq!(ReportKind::parse_hourly_key("not-a-key"), None);
     }
 
     #[test]
