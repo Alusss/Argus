@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Argus one-click installer for Linux.
+# Usage: curl -fsSL https://raw.githubusercontent.com/Alusss/Argus/main/install.sh | sudo bash
+#        curl -fsSL .../install.sh | sudo bash -s -- --lang zh
+set -euo pipefail
+
+REPO="Alusss/Argus"
+MIRROR="${ARGUS_MIRROR:-https://github.com}"
+VERSION="${ARGUS_VERSION:-}"
+UI_LANG="${ARGUS_LANG:-}"
+INTERACTIVE=0
+TTY=""
+if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    TTY=/dev/tty
+    INTERACTIVE=1
+fi
+
+usage() {
+    cat <<'EOF'
+Argus installer
+
+Options:
+  --lang en|zh       Interface and report language (asked when interactive)
+  --version vX.Y.Z   Install a specific release (default: latest)
+  --mirror URL       Download mirror prefix (default: https://github.com)
+  --help             Show this help
+
+Environment:
+  ARGUS_VERSION, ARGUS_MIRROR, ARGUS_LANG
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lang) UI_LANG="${2:-}"; shift 2 ;;
+        --lang=*) UI_LANG="${1#*=}"; shift ;;
+        --version) VERSION="${2:-}"; shift 2 ;;
+        --version=*) VERSION="${1#*=}"; shift ;;
+        --mirror) MIRROR="${2:-}"; shift 2 ;;
+        --mirror=*) MIRROR="${1#*=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    esac
+done
+
+say() {
+    if [ "$UI_LANG" = "zh" ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
+die() {
+    say "Error: $1" "错误：$2" >&2
+    exit 1
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    die "Run this installer as root (sudo)." "请使用 root 运行安装脚本（sudo）。"
+fi
+
+if [ -z "$UI_LANG" ] && [ "$INTERACTIVE" -eq 1 ]; then
+    printf 'Select language / 选择语言\n  1) English\n  2) 中文\n[1/2]: ' >"$TTY"
+    read -r answer <"$TTY" || true
+    case "${answer:-1}" in
+        2|zh|cn|中文) UI_LANG=zh ;;
+        *) UI_LANG=en ;;
+    esac
+fi
+case "$UI_LANG" in
+    zh|cn|中文) UI_LANG=zh ;;
+    *) UI_LANG=en ;;
+esac
+
+say "Argus installer" "Argus 安装程序"
+say "Repository: https://github.com/$REPO" "仓库：https://github.com/$REPO"
+say "Mirror:     $MIRROR" "镜像：$MIRROR"
+
+# --- platform detection -----------------------------------------------------
+case "$(uname -m)" in
+    x86_64|amd64) TARGET="x86_64-unknown-linux-musl" ;;
+    aarch64|arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    *) die "Unsupported architecture: $(uname -m)" "不支持的架构：$(uname -m)" ;;
+esac
+say "Architecture: $TARGET" "架构：$TARGET"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    die "systemd is required (systemctl not found)." "需要 systemd（未找到 systemctl）。"
+fi
+
+# --- download helpers -------------------------------------------------------
+fetch() {
+    url="$1"
+    out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 --connect-timeout 15 -o "$out" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$out" "$url"
+    else
+        die "curl or wget is required." "需要 curl 或 wget。"
+    fi
+}
+
+latest_version() {
+    if [ -n "$VERSION" ]; then
+        printf '%s\n' "${VERSION#v}"
+        return 0
+    fi
+    api="https://api.github.com/repos/$REPO/releases/latest"
+    if command -v curl >/dev/null 2>&1; then
+        json="$(curl -fsSL --connect-timeout 10 --max-time 20 "$api" 2>/dev/null || true)"
+        tag="$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+        if [ -n "$tag" ]; then printf '%s\n' "${tag#v}"; return 0; fi
+        effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null || true)"
+        tag="${effective##*/}"
+        if [ -n "$tag" ] && [ "$tag" != "latest" ]; then printf '%s\n' "${tag#v}"; return 0; fi
+    fi
+    return 1
+}
+
+VERSION="$(latest_version || true)"
+if [ -z "$VERSION" ]; then
+    die "Cannot determine the latest release. Set ARGUS_VERSION=v0.1.0 and retry." \
+        "无法获取最新版本。请设置 ARGUS_VERSION=v0.1.0 后重试。"
+fi
+say "Version: $VERSION" "版本：$VERSION"
+
+TARBALL="argus-$VERSION-$TARGET.tar.gz"
+BASE="$MIRROR/$REPO/releases/download/v$VERSION"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+say "Downloading $TARBALL ..." "正在下载 $TARBALL ..."
+fetch "$BASE/$TARBALL" "$TMP/$TARBALL" || die \
+    "Download failed: $BASE/$TARBALL" \
+    "下载失败：$BASE/$TARBALL"
+
+if fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null; then
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$TMP" && grep -F "  $TARBALL" SHA256SUMS | sha256sum -c - >/dev/null) || die \
+            "Checksum verification failed." "校验和验证失败。"
+        say "Checksum verified." "校验和已验证。"
+    fi
+else
+    say "Warning: SHA256SUMS not available; skipping checksum." \
+        "警告：未找到 SHA256SUMS，跳过校验。"
+fi
+
+tar -xzf "$TMP/$TARBALL" -C "$TMP"
+SRC="$TMP/argus-$VERSION-$TARGET"
+[ -x "$SRC/argus" ] || die "Archive is missing the argus binary." "压缩包中缺少 argus 可执行文件。"
+
+# --- install ----------------------------------------------------------------
+say "Installing files ..." "正在安装文件 ..."
+install -d /usr/local/bin /etc/systemd/system /usr/share/doc/argus
+if systemctl is-active --quiet argus 2>/dev/null; then
+    systemctl stop argus || true
+fi
+install -m 0755 "$SRC/argus" /usr/local/bin/argus
+install -m 0644 "$SRC/argus.service" /etc/systemd/system/argus.service
+for doc in README.md README.zh-CN.md LICENSE; do
+    if [ -f "$SRC/$doc" ]; then
+        install -m 0644 "$SRC/$doc" "/usr/share/doc/argus/$doc"
+    fi
+done
+if [ -d "$SRC/config" ]; then
+    install -d /usr/share/doc/argus/config
+    install -m 0644 "$SRC"/config/*.toml /usr/share/doc/argus/config/ 2>/dev/null || true
+fi
+systemctl daemon-reload
+
+# --- configuration ----------------------------------------------------------
+if [ ! -f /etc/argus.conf ]; then
+    if [ "$INTERACTIVE" -eq 1 ]; then
+        /usr/local/bin/argus setup --lang "$UI_LANG" <"$TTY"
+    else
+        /usr/local/bin/argus init --lang "$UI_LANG"
+        say "Non-interactive install: edit /etc/argus.conf to configure email." \
+            "非交互安装：请编辑 /etc/argus.conf 配置邮件。"
+    fi
+elif [ "$INTERACTIVE" -eq 1 ]; then
+    say "Existing configuration found at /etc/argus.conf." "已存在配置文件 /etc/argus.conf。"
+    printf '%s' "$(say 'Update it now? [Y/n]: ' '现在更新配置？[是/否]: ')" >"$TTY"
+    read -r answer <"$TTY" || true
+    case "${answer:-y}" in
+        n|N|no|No|否) say "Keeping the existing configuration." "保留现有配置。" ;;
+        *) /usr/local/bin/argus setup --lang "$UI_LANG" <"$TTY" ;;
+    esac
+else
+    say "Keeping the existing configuration." "保留现有配置。"
+fi
+
+# --- start ------------------------------------------------------------------
+say "Enabling and starting the argus service ..." "正在启用并启动 argus 服务 ..."
+systemctl enable argus >/dev/null 2>&1 || true
+if systemctl restart argus; then
+    sleep 2
+    if systemctl is-active --quiet argus; then
+        say "Argus is running." "Argus 已运行。"
+    else
+        say "The service failed to start. Recent logs:" "服务启动失败。最近的日志："
+        journalctl -u argus -n 30 --no-pager || true
+        exit 1
+    fi
+else
+    say "The service failed to start. Recent logs:" "服务启动失败。最近的日志："
+    journalctl -u argus -n 30 --no-pager || true
+    exit 1
+fi
+
+echo
+say "Installation complete." "安装完成。"
+say "  Config:  /etc/argus.conf" "  配置：  /etc/argus.conf"
+say "  Data:    /var/lib/argus" "  数据：  /var/lib/argus"
+say "  Log:     /var/log/argus.log" "  日志：  /var/log/argus.log"
+say "  Status:  argus status" "  状态：  argus status"
+say "  Report:  argus report --kind daily --no-email" "  报告：  argus report --kind daily --no-email"
+say "  Service: systemctl status argus" "  服务：  systemctl status argus"
