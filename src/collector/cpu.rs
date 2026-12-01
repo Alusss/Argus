@@ -56,6 +56,7 @@ impl CpuTimes {
         let idle_all = d.idle.saturating_add(d.iowait);
         let busy = total.saturating_sub(idle_all);
         CpuSample {
+            core_usage: Vec::new(),
             usage_pct: (busy as f64 / total as f64 * 100.0) as f32,
             user_pct: pct(d.user),
             nice_pct: pct(d.nice),
@@ -70,43 +71,56 @@ impl CpuTimes {
     }
 }
 
-/// Parse the aggregate `cpu` line from /proc/stat and count per-core lines.
-pub fn parse_cpu_stat(text: &str) -> Option<(CpuTimes, u32)> {
+fn parse_times(rest: &str) -> Option<CpuTimes> {
+    let fields: Vec<u64> = rest
+        .split_whitespace()
+        .filter_map(|v| v.parse::<u64>().ok())
+        .collect();
+    if fields.len() < 8 {
+        return None;
+    }
+    Some(CpuTimes {
+        user: fields[0],
+        nice: fields[1],
+        system: fields[2],
+        idle: fields[3],
+        iowait: fields[4],
+        irq: fields[5],
+        softirq: fields[6],
+        steal: fields[7],
+    })
+}
+
+/// Parse the aggregate `cpu` line together with every per-core line.
+pub fn parse_cpu_stat_full(text: &str) -> Option<(CpuTimes, Vec<CpuTimes>)> {
     let mut times = None;
-    let mut cores = 0u32;
+    let mut cores = Vec::new();
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("cpu") {
-            if rest.starts_with(' ') || rest.starts_with('\t') {
-                let fields: Vec<u64> = rest
-                    .split_whitespace()
-                    .filter_map(|v| v.parse::<u64>().ok())
-                    .collect();
-                if fields.len() < 8 {
-                    continue;
-                }
-                times = Some(CpuTimes {
-                    user: fields[0],
-                    nice: fields[1],
-                    system: fields[2],
-                    idle: fields[3],
-                    iowait: fields[4],
-                    irq: fields[5],
-                    softirq: fields[6],
-                    steal: fields[7],
-                });
-            } else if let Some((index, _)) = rest.split_once(char::is_whitespace) {
-                if !index.is_empty() && index.chars().all(|c| c.is_ascii_digit()) {
-                    cores += 1;
+        let Some(rest) = line.strip_prefix("cpu") else {
+            continue;
+        };
+        if rest.starts_with(' ') || rest.starts_with('\t') {
+            times = parse_times(rest);
+        } else if let Some((index, rest)) = rest.split_once(char::is_whitespace) {
+            if !index.is_empty() && index.chars().all(|c| c.is_ascii_digit()) {
+                if let Some(t) = parse_times(rest) {
+                    cores.push(t);
                 }
             }
         }
     }
-    times.map(|t| (t, cores.max(1)))
+    times.map(|t| (t, cores))
 }
 
-pub fn read_cpu() -> io::Result<(CpuTimes, u32)> {
+/// Parse the aggregate `cpu` line from /proc/stat and count per-core lines.
+pub fn parse_cpu_stat(text: &str) -> Option<(CpuTimes, u32)> {
+    parse_cpu_stat_full(text).map(|(times, cores)| (times, cores.len().max(1) as u32))
+}
+
+pub fn read_cpu() -> io::Result<(CpuTimes, Vec<CpuTimes>)> {
     let text = fs::read_to_string("/proc/stat")?;
-    parse_cpu_stat(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no cpu line"))
+    parse_cpu_stat_full(&text)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no cpu line"))
 }
 
 #[cfg(test)]

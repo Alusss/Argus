@@ -199,10 +199,36 @@ impl Default for LoggingConfig {
     }
 }
 
+/// Durability policy for raw sample appends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SampleSync {
+    /// fsync at most once per `sample_sync_secs`. Lowest IO while bounding
+    /// worst-case loss to that window on a sudden power cut.
+    #[default]
+    Batch,
+    /// fsync after every sample. Strongest durability, one fsync per tick.
+    Always,
+    /// Never call fsync on the sample file; rely on kernel writeback.
+    Never,
+}
+
+impl SampleSync {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SampleSync::Batch => "batch",
+            SampleSync::Always => "always",
+            SampleSync::Never => "never",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub sample_interval_secs: u64,
+    pub sample_sync: SampleSync,
+    pub sample_sync_secs: u64,
     pub retention_days: u64,
     pub max_size_mb: u64,
     pub summary_retention_days: u64,
@@ -257,6 +283,8 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             sample_interval_secs: 10,
+            sample_sync: SampleSync::Batch,
+            sample_sync_secs: 300,
             retention_days: 30,
             max_size_mb: 1024,
             summary_retention_days: 1825,
@@ -748,6 +776,9 @@ impl Config {
         }
         if !(5..=300).contains(&self.storage.sample_interval_secs) {
             bail!("storage.sample_interval_secs must be between 5 and 300");
+        }
+        if !(5..=3600).contains(&self.storage.sample_sync_secs) {
+            bail!("storage.sample_sync_secs must be between 5 and 3600");
         }
         if !(1..=3650).contains(&self.storage.retention_days) {
             bail!("storage.retention_days must be between 1 and 3650");
@@ -1263,6 +1294,26 @@ mod tests {
         cfg.general.language = Some(Language::Zh);
         assert_eq!(cfg.language(), Language::Zh);
         assert_eq!(cfg.language_source(), "config");
+    }
+
+    #[test]
+    fn sample_sync_defaults_parse_and_validate() {
+        let cfg = Config::default();
+        assert_eq!(cfg.storage.sample_sync, SampleSync::Batch);
+        assert_eq!(cfg.storage.sample_sync_secs, 300);
+        assert_eq!(cfg.storage.sample_sync.as_str(), "batch");
+
+        let parsed =
+            Config::from_toml("[storage]\nsample_sync = \"always\"\nsample_sync_secs = 30\n")
+                .expect("parse sync policy");
+        assert_eq!(parsed.storage.sample_sync, SampleSync::Always);
+        assert_eq!(parsed.storage.sample_sync_secs, 30);
+
+        let mut invalid = Config::default();
+        invalid.storage.sample_sync_secs = 1;
+        assert!(invalid.validate().is_err());
+        invalid.storage.sample_sync_secs = 3601;
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

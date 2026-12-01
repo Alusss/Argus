@@ -21,10 +21,11 @@ cleanly.
 
 Core metrics are read from `/proc` and `/sys` on every base tick:
 
-- CPU time counters (`/proc/stat`), memory (`/proc/meminfo`), load
+- CPU time counters and per-core busy percentages (`/proc/stat`), memory
+  including available/cache/buffers/dirty/writeback (`/proc/meminfo`), load
   (`/proc/loadavg`), uptime, PSI (`/proc/pressure/*`).
-- Disk throughput (`/proc/diskstats`).
-- Interface counters (`/proc/net/dev`).
+- Disk throughput, utilization and average latency (`/proc/diskstats`).
+- Interface counters, packet rates, errors and drops (`/proc/net/dev`).
 
 Slow or expensive groups refresh on their own cadence and keep the last value
 between refreshes:
@@ -41,9 +42,11 @@ This keeps peaks and rates accurate while avoiding a full `/proc` scan every
 10 seconds. See `storage.granularity` in the configuration reference.
 
 Network interfaces are classified as public or private from their addresses;
-explicit overrides in `[network]` always win. Traffic totals integrate
-per-second rates over the measured interval rather than differencing raw
-counters, so counter resets and missed ticks do not create false spikes.
+explicit overrides in `[network]` always win. Rates divide counter deltas by the
+wall-clock window between samples, so a paused VM or clock gap cannot create a
+false throughput spike. Daily totals use cumulative counter deltas between
+samples (falling back to the rate on the first sample or a reset), which keeps
+traffic exact across daemon restarts and scheduler gaps.
 
 ## Storage layout
 

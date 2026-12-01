@@ -58,6 +58,20 @@ backups = 5
 # 建议：10（平衡型）。范围：5-300。5 更精细但磁盘与 CPU 开销更高；30 更省资源。
 sample_interval_secs = 10
 
+# 原始采样数据的落盘策略。
+# "batch"：最多每 sample_sync_secs 执行一次 fsync，IO 最低，断电最多丢失
+#          该时间窗口内的数据。
+# "always"：每条采样都 fsync，持久性最强，但每个采样周期都会产生一次 fsync。
+# "never"：交给内核回写，不做周期性 fsync（正常退出仍会 flush）。IO 最低，
+#          但崩溃时可能丢失更多数据。
+# 默认 batch：云主机断电概率低，而逐条 fsync 会显著放大 SD 卡/SSD 写入量。
+# 建议：batch。
+sample_sync = "batch"
+
+# sample_sync = "batch" 时两次 fsync 的最大间隔（秒）。
+# 建议：300（5 分钟）。范围：5-3600。
+sample_sync_secs = 300
+
 # 原始采样数据保留天数。
 # 建议：30。范围：1-3650。日报至少需要保留 1 天。
 retention_days = 30

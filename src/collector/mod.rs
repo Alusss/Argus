@@ -39,12 +39,12 @@ struct CachedMetrics {
 
 pub struct Collector {
     cfg: Config,
-    prev_cpu: Option<(CpuTimes, u32)>,
+    prev_cpu: Option<(CpuTimes, Vec<CpuTimes>)>,
     prev_disks: HashMap<String, DiskCounters>,
     prev_net: BTreeMap<String, NetCounters>,
     kinds: HashMap<String, IfaceKind>,
     last_classify: Instant,
-    last_sample: Option<Instant>,
+    last_sample: Option<SystemTime>,
     cache: CachedMetrics,
     last_disk_usage: Option<Instant>,
     last_connections: Option<Instant>,
@@ -86,7 +86,7 @@ impl Collector {
         self.prev_cpu = Some((times, cores));
         self.prev_disks = disk::read_diskstats(&self.cfg.collect);
         self.prev_net = net::read_net_dev(&self.cfg.collect.interface_exclude);
-        self.last_sample = Some(Instant::now());
+        self.last_sample = Some(SystemTime::now());
         Ok(())
     }
 
@@ -98,20 +98,36 @@ impl Collector {
     /// first sample contains counters but zero rates.
     pub fn collect(&mut self) -> Result<Sample> {
         let now = Instant::now();
+        let now_wall = SystemTime::now();
+        // Rates must use the same clock as the counter window. A wall-clock
+        // gap longer than the scheduler tick means the process or VM was
+        // paused; using the monotonic delta there would overstate throughput
+        // (counters kept moving while CLOCK_MONOTONIC did not).
         let interval_ms = self
             .last_sample
-            .map(|t| now.duration_since(t).as_millis().max(1) as u64)
+            .and_then(|t| now_wall.duration_since(t).ok())
+            .map(|d| d.as_millis().max(1) as u64)
             .unwrap_or(self.cfg.storage.sample_interval_secs * 1000);
 
-        let (times, cores) = cpu::read_cpu().context("read /proc/stat")?;
-        let cpu_sample = match self.prev_cpu {
-            Some((prev, _)) => times.percentages(&prev, cores),
+        let (times, core_times) = cpu::read_cpu().context("read /proc/stat")?;
+        let cores = core_times.len().max(1) as u32;
+        let cpu_sample = match &self.prev_cpu {
+            Some((prev, prev_cores)) => {
+                let mut sample = times.percentages(prev, cores);
+                sample.core_usage = core_times
+                    .iter()
+                    .zip(prev_cores.iter())
+                    .map(|(curr, prev)| curr.percentages(prev, 1).usage_pct)
+                    .collect();
+                sample
+            }
             None => crate::sample::CpuSample {
                 cores,
+                core_usage: Vec::new(),
                 ..Default::default()
             },
         };
-        self.prev_cpu = Some((times, cores));
+        self.prev_cpu = Some((times, core_times));
 
         let mem = memory::read_meminfo().context("read /proc/meminfo")?;
         let load = system::read_loadavg();
@@ -219,11 +235,11 @@ impl Collector {
         }
         let temp_max_c = self.cache.temp_max_c;
 
-        let ts = SystemTime::now()
+        let ts = now_wall
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        self.last_sample = Some(now);
+        self.last_sample = Some(now_wall);
 
         Ok(Sample {
             ts,

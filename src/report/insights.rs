@@ -490,6 +490,11 @@ mod tests {
                 },
                 ..Default::default()
             },
+            core_peak: 0.0,
+            core_peak_index: 0,
+            daily: vec![],
+            pressure: None,
+            mem_detail: Default::default(),
         }
     }
 

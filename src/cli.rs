@@ -21,6 +21,43 @@ pub enum LangArg {
     Zh,
 }
 
+/// Typed `--kind` argument. Aliases keep the shorthand forms accepted by
+/// `ReportKind::from_str` (for example `--kind week`) working.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ReportKindArg {
+    #[value(alias = "hour")]
+    Hourly,
+    #[value(alias = "day")]
+    Daily,
+    #[value(alias = "week")]
+    Weekly,
+    #[value(alias = "half-month", alias = "halfmonth")]
+    Semimonthly,
+    #[value(alias = "month")]
+    Monthly,
+    #[value(alias = "quarter")]
+    Quarterly,
+    #[value(alias = "half-year", alias = "halfyear")]
+    Semiannual,
+    #[value(alias = "yearly", alias = "year")]
+    Annual,
+}
+
+impl From<ReportKindArg> for ReportKind {
+    fn from(value: ReportKindArg) -> Self {
+        match value {
+            ReportKindArg::Hourly => ReportKind::Hourly,
+            ReportKindArg::Daily => ReportKind::Daily,
+            ReportKindArg::Weekly => ReportKind::Weekly,
+            ReportKindArg::Semimonthly => ReportKind::Semimonthly,
+            ReportKindArg::Monthly => ReportKind::Monthly,
+            ReportKindArg::Quarterly => ReportKind::Quarterly,
+            ReportKindArg::Semiannual => ReportKind::Semiannual,
+            ReportKindArg::Annual => ReportKind::Annual,
+        }
+    }
+}
+
 impl From<LangArg> for Language {
     fn from(value: LangArg) -> Self {
         match value {
@@ -99,9 +136,9 @@ pub enum Command {
     },
     /// Generate a report now
     Report {
-        /// hourly, daily, weekly, semimonthly, monthly, quarterly, semiannual or annual
-        #[arg(long, default_value = "daily")]
-        kind: String,
+        /// Report period to generate
+        #[arg(long, value_enum, default_value = "daily")]
+        kind: ReportKindArg,
         /// Day inside the reporting period (YYYY-MM-DD, default: yesterday)
         #[arg(long)]
         date: Option<String>,
@@ -169,7 +206,7 @@ pub fn main() -> Result<()> {
             hour,
             period,
             no_email,
-        } => run_report(&cli.config, &kind, date, hour, period, no_email),
+        } => run_report(&cli.config, kind.into(), date, hour, period, no_email),
         Command::TestEmail { to } => run_test_email(&cli.config, to),
         Command::Status { json } => run_status(&cli.config, json),
         Command::Version => {
@@ -264,7 +301,7 @@ fn resolve_period(
 
 fn run_report(
     config_path: &Path,
-    kind: &str,
+    kind: ReportKind,
     date: Option<String>,
     hour: Option<u32>,
     period_key: Option<String>,
@@ -272,7 +309,6 @@ fn run_report(
 ) -> Result<()> {
     crate::logging::init_stderr(tracing::Level::WARN)?;
     let (cfg, store) = load_store(config_path)?;
-    let kind = kind.parse::<ReportKind>()?;
     let lang = cfg.language();
     let tz = cfg.tz()?;
     let now = local_now(&cfg)?;
@@ -401,6 +437,8 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             "language_source": cfg.language_source(),
             "data_dir": cfg.data_dir(),
             "sample_interval_secs": cfg.storage.sample_interval_secs,
+            "sample_sync": cfg.storage.sample_sync.as_str(),
+            "sample_sync_secs": cfg.storage.sample_sync_secs,
             "granularity": {
                 "disk_usage_secs": cfg.storage.effective_secs(cfg.storage.granularity.disk_usage_secs),
                 "connections_secs": cfg.storage.effective_secs(cfg.storage.granularity.connections_secs),
@@ -467,6 +505,17 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             format!("{} MB", cfg.storage.max_size_mb)
         },
         cfg.storage.retention_days
+    );
+    println!(
+        "Durability: {} ({})",
+        cfg.storage.sample_sync.as_str(),
+        match cfg.storage.sample_sync {
+            crate::config::SampleSync::Batch => {
+                format!("fsync every {}s", cfg.storage.sample_sync_secs)
+            }
+            crate::config::SampleSync::Always => "fsync every sample".to_string(),
+            crate::config::SampleSync::Never => "no periodic fsync".to_string(),
+        }
     );
     println!(
         "Samples:    {} days, last {}",

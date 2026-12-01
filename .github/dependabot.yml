@@ -1,16 +1,44 @@
 version: 2
+# Minor/patch updates arrive as one grouped PR per ecosystem. Major versions are
+# ignored because Argus pins several crates whose APIs change across majors
+# (for example png and hmac): they need a deliberate migration and a full CI
+# run, not a blind merge. To migrate one, bump it locally, fix the code, and
+# temporarily narrow this file's ignore rule if a Dependabot PR is wanted.
 updates:
   - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     labels:
       - dependencies
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     labels:
       - dependencies

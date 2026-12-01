@@ -91,6 +91,10 @@ pub struct CpuSample {
     pub softirq_pct: f32,
     pub steal_pct: f32,
     pub cores: u32,
+    /// Busy percentage of each logical CPU. Empty when the kernel or a cached
+    /// sample did not provide per-core counters.
+    #[serde(default)]
+    pub core_usage: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

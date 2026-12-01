@@ -281,6 +281,31 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    fn long_wall_gap_divides_by_the_full_window() {
+        let prev = BTreeMap::from([(
+            "eth0".to_string(),
+            NetCounters {
+                rx_bytes: 1000,
+                tx_bytes: 2_000,
+                ..Default::default()
+            },
+        )]);
+        // 7_742_986 bytes over 21s is ~2.95 Mbps, not the 6.14 Mbps that
+        // dividing by a stale 10s interval would report.
+        let curr = BTreeMap::from([(
+            "eth0".to_string(),
+            NetCounters {
+                rx_bytes: 1000,
+                tx_bytes: 7_744_986,
+                ..Default::default()
+            },
+        )]);
+        let kinds = HashMap::from([("eth0".to_string(), IfaceKind::Public)]);
+        let (ifaces, _) = net_from(&prev, &curr, 21_000, &kinds);
+        assert!((ifaces[0].tx_bps - 368_713.62).abs() < 1.0);
+    }
+
+    #[test]
     fn ip_scope_helpers() {
         assert!(ipv4_is_public(Ipv4Addr::new(8, 8, 8, 8)));
         assert!(!ipv4_is_public(Ipv4Addr::new(10, 0, 0, 1)));

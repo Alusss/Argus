@@ -132,6 +132,36 @@ fn every_report_kind_renders_html_and_lands_on_disk() {
             html.contains("data:image/png"),
             "{kind:?} has no embedded chart"
         );
+        if kind == ReportKind::Hourly {
+            assert!(
+                !html.contains("System information"),
+                "hourly report should omit static host details"
+            );
+            assert_eq!(
+                html.matches("data:image/png").count(),
+                3,
+                "hourly report should have three compact charts"
+            );
+        } else {
+            assert!(
+                html.contains("System information"),
+                "{kind:?} should include system information"
+            );
+        }
+        if matches!(
+            kind,
+            ReportKind::Weekly
+                | ReportKind::Semimonthly
+                | ReportKind::Monthly
+                | ReportKind::Quarterly
+                | ReportKind::Semiannual
+                | ReportKind::Annual
+        ) {
+            assert!(
+                html.contains("Period overview"),
+                "{kind:?} should include the period overview"
+            );
+        }
     }
 }
 
@@ -202,8 +232,28 @@ fn cli_parses_all_report_kinds() {
             Command::Report {
                 kind: k, no_email, ..
             } => {
-                assert_eq!(k, kind);
+                assert_eq!(argus::report::ReportKind::from(k).config_name(), kind);
                 assert!(no_email);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    // Shorthand aliases remain accepted even though --kind is a ValueEnum.
+    for (alias, kind) in [
+        ("hour", "hourly"),
+        ("day", "daily"),
+        ("week", "weekly"),
+        ("half-month", "semimonthly"),
+        ("month", "monthly"),
+        ("quarter", "quarterly"),
+        ("half-year", "semiannual"),
+        ("year", "annual"),
+    ] {
+        let cli = Cli::try_parse_from(["argus", "report", "--kind", alias, "--no-email"]).unwrap();
+        match cli.command {
+            Command::Report { kind: k, .. } => {
+                assert_eq!(argus::report::ReportKind::from(k).config_name(), kind);
             }
             other => panic!("unexpected command: {other:?}"),
         }

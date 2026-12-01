@@ -19,10 +19,13 @@ Project documentation: [architecture](docs/architecture.md) ·
 - **Low overhead.** Direct `/proc` and `/sys` parsing, one collector thread and one
   scheduler thread. A 10-second interval typically costs a few megabytes of RAM.
 - **Reports that people read.** Charts, tables, alerts, analysis and a conclusion,
-  in English or Chinese.
+  in English or Chinese. Hourly reports stay compact; daily reports add an
+  hourly profile; weekly and longer reports add a daily/monthly overview table.
+- **Production metrics.** Per-core CPU peaks, PSI stall time, memory
+  available/cache/dirty details, inode usage, disk utilization/latency, and
+  network errors/drops, alongside CPU, memory, disk and traffic.
 - **Eight report periods.** Hourly, daily, weekly, semi-monthly, monthly,
   quarterly, semi-annual and annual reports, each independently scheduled.
-  Hourly reports use a compact layout to keep storage and email size low.
 - **Email first.** Full HTML email with inline charts. Optional Qiniu Kodo upload
   switches the email to a compact link.
 - **Designed for small servers.** Works on Debian, Ubuntu, CentOS/RHEL, Rocky,
@@ -166,7 +169,7 @@ The main sections are:
 |---|---|
 | `[general]` | Hostname, timezone, report language, data directory |
 | `[logging]` | Log path, level, rotation size and backup count |
-| `[storage]` | Base sampling interval, per-metric granularity, retention, quota |
+| `[storage]` | Base sampling interval, sync policy, granularity, retention, quota |
 | `[collect]` | Optional collectors and mount/interface exclusions |
 | `[network]` | Public/private bandwidth caps and interface overrides |
 | `[delivery]` | Delivery mode: full, link, or both |
@@ -190,6 +193,11 @@ and reuse the last value in between, so reports stay accurate without scanning
 
 Every group is configurable under `[storage.granularity]`. Values below the base
 tick are clamped to it; `0` follows the base tick.
+
+Raw samples default to `sample_sync = "batch"`, which fsyncs at most every
+`sample_sync_secs` (300 seconds) instead of once per sample. This trades a small
+power-loss window for much lower write amplification; set `"always"` for
+per-sample fsync or `"never"` to rely on kernel writeback.
 
 ### Report language
 

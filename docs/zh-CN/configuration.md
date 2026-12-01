@@ -45,10 +45,24 @@ sudo systemctl restart argus
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `sample_interval_secs` | `10` | 快速指标的基础节拍，5-300 秒。 |
+| `sample_sync` | `"batch"` | 原始采样落盘策略：`batch`、`always` 或 `never`。 |
+| `sample_sync_secs` | `300` | `batch` 模式下两次 fsync 的最大间隔，5-3600 秒。 |
 | `retention_days` | `30` | 原始采样保留天数，1-3650。 |
 | `max_size_mb` | `1024` | 数据目录配额；`0` 表示不限制。 |
 | `summary_retention_days` | `1825` | 每日汇总保留天数，30-36500。 |
 | `report_retention_days` | `90` | HTML 报告保留天数，1-3650。 |
+
+### 采样落盘策略
+
+`sample_sync` 控制原始采样的 fsync 频率：
+
+- `batch`（默认）最多每 `sample_sync_secs` 执行一次 fsync。显著降低 SSD/SD 卡
+  写入放大，同时把断电最坏丢失窗口限制在该时间内。
+- `always` 每条采样都 fsync，持久性最强，但每个采样周期都会产生一次 fsync。
+- `never` 不做周期性 fsync，交给内核回写。正常退出仍会 flush，但崩溃时可能
+  丢失更多数据。
+
+写入每日汇总前，Argus 会强制同步一次采样，保证汇总不会早于其原始数据落盘。
 
 ### `[storage.granularity]`
 

@@ -43,13 +43,18 @@ pub struct Chart {
 enum YFormat {
     Percent,
     Number,
+    Bitrate,
+    Bytes,
 }
 
 impl YFormat {
     fn format(self, value: f64) -> String {
         match self {
             YFormat::Percent => format!("{value:.0}%"),
+            YFormat::Number if value.abs() < 10.0 => format!("{value:.1}"),
             YFormat::Number => format!("{value:.0}"),
+            YFormat::Bitrate => crate::util::format_bitrate(value),
+            YFormat::Bytes => format_bytes(value),
         }
     }
 }
@@ -83,7 +88,7 @@ fn ensure_font() {
 }
 
 /// Render every chart that has data. Missing metrics are skipped.
-pub fn render_all(data: &ReportData) -> Vec<Chart> {
+pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> {
     ensure_font();
     let lang = data.language;
     let compact = data.kind == ReportKind::Hourly;
@@ -131,10 +136,51 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
             });
         }
 
-        if let Ok(png) = network_chart(data, (width, height)) {
+        let rate_mode = matches!(data.kind, ReportKind::Hourly | ReportKind::Daily);
+        let (rx, tx, format, fixed_max, title) = if rate_mode {
+            let rx: Vec<f64> = data.timeline.rx.iter().map(|v| v * 8.0).collect();
+            let tx: Vec<f64> = data.timeline.tx.iter().map(|v| v * 8.0).collect();
+            let cap = cfg
+                .network
+                .public_cap_down_bps()
+                .unwrap_or(0.0)
+                .max(cfg.network.public_cap_up_bps().unwrap_or(0.0))
+                * 8.0;
+            let actual = rx
+                .iter()
+                .chain(tx.iter())
+                .fold(0.0f64, |acc, value| acc.max(*value));
+            // Scale to the observed shape rather than always to the link cap:
+            // an idle link would otherwise draw a flat line at the bottom.
+            // Never zoom past the cap when it is known.
+            let scale = (actual * 1.15).max(1000.0);
+            let fixed_max = (cap > 0.0).then_some(scale.min(cap).max(actual));
+            (
+                rx,
+                tx,
+                YFormat::Bitrate,
+                fixed_max,
+                t(lang, "Public network throughput", "公网网络吞吐"),
+            )
+        } else {
+            (
+                data.timeline.rx.clone(),
+                data.timeline.tx.clone(),
+                YFormat::Bytes,
+                None,
+                t(lang, "Daily public traffic", "公网每日流量"),
+            )
+        };
+        if let Ok(png) = line_chart(
+            &data.timeline.labels,
+            &[(LEGEND_DOWNLOAD, rx, SKY), (LEGEND_UPLOAD, tx, PURPLE)],
+            fixed_max,
+            format,
+            (width, height),
+        ) {
             charts.push(Chart {
                 key: "network",
-                title: t(lang, "Public network traffic", "公网网络流量").to_string(),
+                title: title.to_string(),
                 png,
                 px_width: width,
             });
@@ -192,6 +238,36 @@ pub fn render_all(data: &ReportData) -> Vec<Chart> {
         }
     }
 
+    if matches!(
+        data.kind,
+        ReportKind::Weekly
+            | ReportKind::Semimonthly
+            | ReportKind::Monthly
+            | ReportKind::Quarterly
+            | ReportKind::Semiannual
+            | ReportKind::Annual
+    ) && data.timeline.disk_max.iter().any(|v| *v > 0.0)
+    {
+        if let Ok(png) = line_chart(
+            &data.timeline.labels,
+            &[(
+                t(lang, "Peak disk usage", "磁盘峰值"),
+                data.timeline.disk_max.clone(),
+                ORANGE,
+            )],
+            Some(100.0),
+            YFormat::Percent,
+            (width, height),
+        ) {
+            charts.push(Chart {
+                key: "disk_trend",
+                title: t(lang, "Disk usage trend", "磁盘使用率趋势").to_string(),
+                png,
+                px_width: width,
+            });
+        }
+    }
+
     charts
 }
 
@@ -224,18 +300,31 @@ fn line_chart(
     {
         let root = BitMapBackend::with_buffer(&mut buf, (width, height)).into_drawing_area();
         root.fill(&BG)?;
+        let mut legend_x = 12i32;
+        for (name, _, color) in series {
+            root.draw(&PathElement::new(
+                vec![(legend_x, 18), (legend_x + 18, 18)],
+                color.stroke_width(3),
+            ))?;
+            root.draw(&Text::new(
+                (*name).to_string(),
+                (legend_x + 22, 12),
+                ("sans-serif", 11).into_font().color(&TEXT),
+            ))?;
+            legend_x += 22 + name.chars().count() as i32 * 7 + 16;
+        }
         let mut chart = ChartBuilder::on(&root)
             .margin_left(12)
             .margin_right(12)
-            .margin_top(14)
+            .margin_top(32)
             .margin_bottom(6)
             .x_label_area_size(34)
-            .y_label_area_size(58)
+            .y_label_area_size(64)
             .build_cartesian_2d(0f64..x_max, 0f64..max)?;
 
         chart
             .configure_mesh()
-            .x_labels(n.clamp(1, 12))
+            .x_labels(n.clamp(2, 8))
             .y_labels(5)
             .light_line_style(GRID)
             .axis_style(TEXT)
@@ -260,90 +349,6 @@ fn line_chart(
                     PathElement::new(vec![(x, y), (x + 18, y)], color.stroke_width(3))
                 });
         }
-
-        chart
-            .configure_series_labels()
-            .position(SeriesLabelPosition::UpperRight)
-            .background_style(BG.mix(0.85))
-            .border_style(GRID)
-            .label_font(("sans-serif", 12).into_font().color(&TEXT))
-            .draw()?;
-    }
-    encode_png(width, height, &buf)
-}
-
-fn network_chart(data: &ReportData, size: (u32, u32)) -> Result<Vec<u8>> {
-    let (width, height) = size;
-    let labels = &data.timeline.labels;
-    if labels.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rx = &data.timeline.rx;
-    let tx = &data.timeline.tx;
-    let mut max = 0.0f64;
-    for v in rx.iter().chain(tx.iter()) {
-        if v.is_finite() {
-            max = max.max(*v);
-        }
-    }
-    let max = (max * 1.2).max(1024.0);
-    let n = labels.len();
-    let x_max = (n.saturating_sub(1)).max(1) as f64;
-
-    let mut buf = vec![0u8; (width * height * 3) as usize];
-    {
-        let root = BitMapBackend::with_buffer(&mut buf, (width, height)).into_drawing_area();
-        root.fill(&BG)?;
-        let mut chart = ChartBuilder::on(&root)
-            .margin_left(12)
-            .margin_right(12)
-            .margin_top(14)
-            .margin_bottom(6)
-            .x_label_area_size(34)
-            .y_label_area_size(70)
-            .build_cartesian_2d(0f64..x_max, 0f64..max)?;
-
-        chart
-            .configure_mesh()
-            .x_labels(n.clamp(1, 12))
-            .y_labels(5)
-            .light_line_style(GRID)
-            .axis_style(TEXT)
-            .label_style(("sans-serif", 12).into_font().color(&MUTED))
-            .x_label_formatter(&|x| {
-                let idx = (x.round() as usize).min(n.saturating_sub(1));
-                labels.get(idx).cloned().unwrap_or_default()
-            })
-            .y_label_formatter(&|y| format_bytes(*y))
-            .draw()?;
-
-        let bar_width = 0.34;
-        chart
-            .draw_series(rx.iter().enumerate().map(|(i, v)| {
-                Rectangle::new(
-                    [(i as f64 - bar_width, 0.0), (i as f64, v.max(0.0).min(max))],
-                    SKY.filled(),
-                )
-            }))?
-            .label(LEGEND_DOWNLOAD)
-            .legend(|(x, y)| Rectangle::new([(x, y - 5), (x + 14, y + 5)], SKY.filled()));
-        chart
-            .draw_series(tx.iter().enumerate().map(|(i, v)| {
-                Rectangle::new(
-                    [(i as f64, 0.0), (i as f64 + bar_width, v.max(0.0).min(max))],
-                    PURPLE.filled(),
-                )
-            }))?
-            .label(LEGEND_UPLOAD)
-            .legend(|(x, y)| Rectangle::new([(x, y - 5), (x + 14, y + 5)], PURPLE.filled()));
-
-        chart
-            .configure_series_labels()
-            .position(SeriesLabelPosition::UpperRight)
-            .background_style(BG.mix(0.85))
-            .border_style(GRID)
-            .label_font(("sans-serif", 12).into_font().color(&TEXT))
-            .draw()?;
     }
     encode_png(width, height, &buf)
 }
@@ -498,6 +503,7 @@ mod tests {
                 usage_avg: 50.0,
                 usage_max: 55.0,
                 usage_end: 50.0,
+                ..Default::default()
             }],
             disks: vec![],
             nets: vec![],
@@ -508,12 +514,17 @@ mod tests {
             temp: None,
             alerts: Default::default(),
             peaks: Default::default(),
+            core_peak: 0.0,
+            core_peak_index: 0,
+            daily: vec![],
+            pressure: None,
+            mem_detail: Default::default(),
         }
     }
 
     #[test]
     fn renders_charts_as_png() {
-        let charts = render_all(&data());
+        let charts = render_all(&data(), &crate::config::Config::default());
         assert!(charts.len() >= 4);
         for chart in &charts {
             assert!(chart.png.starts_with(&[0x89, b'P', b'N', b'G']));
@@ -525,7 +536,7 @@ mod tests {
     fn hourly_reports_use_three_compact_charts() {
         let mut d = data();
         d.kind = ReportKind::Hourly;
-        let charts = render_all(&d);
+        let charts = render_all(&d, &crate::config::Config::default());
         let keys: Vec<&str> = charts.iter().map(|chart| chart.key).collect();
         assert_eq!(keys, vec!["cpu", "memory", "network"]);
         for chart in &charts {
@@ -540,6 +551,6 @@ mod tests {
         let mut d = data();
         d.timeline = Timeline::default();
         d.mounts.clear();
-        assert!(render_all(&d).is_empty());
+        assert!(render_all(&d, &crate::config::Config::default()).is_empty());
     }
 }

@@ -139,7 +139,7 @@ pub fn generate_report(
         }
         aggregate::build(cfg, kind, period.clone(), days, now)
     };
-    let charts = charts::render_all(&data);
+    let charts = charts::render_all(&data, cfg);
 
     // The hosted copy is always self-contained.
     let web_html = html::render(&data, &charts, Embed::DataUri, cfg);

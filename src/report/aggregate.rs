@@ -8,7 +8,8 @@ use crate::report::{Period, ReportKind};
 use crate::sample::Sample;
 use crate::summary::{
     hourly_profile, AlertMetric, AlertSummary, CpuBreakdown, DailySummary, DiskIoSummary,
-    IfaceSummary, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
+    IfaceSummary, LoadSummary, MemDetail, MetricSummary, MountSummary, Peaks, PressureSummary,
+    TrafficSummary,
 };
 use crate::util::{format_bitrate, format_bytes};
 
@@ -26,6 +27,11 @@ pub struct DailyPoint {
     pub private_rx_total: u64,
     pub private_tx_total: u64,
     pub disk_max: f64,
+    pub disk_end: f64,
+    pub public_rx_peak: f64,
+    pub public_tx_peak: f64,
+    pub tcp_avg: Option<f64>,
+    pub procs_avg: Option<f64>,
     pub temp_avg: Option<f64>,
     pub coverage: f32,
 }
@@ -86,6 +92,11 @@ pub struct ReportData {
     pub temp: Option<MetricSummary>,
     pub alerts: AlertSummary,
     pub peaks: Peaks,
+    pub core_peak: f32,
+    pub core_peak_index: u32,
+    pub daily: Vec<DailyPoint>,
+    pub pressure: Option<PressureSummary>,
+    pub mem_detail: MemDetail,
 }
 
 impl ReportData {
@@ -155,19 +166,130 @@ impl MetricMerge {
 }
 
 #[derive(Default)]
+struct AvgMaxMerge {
+    sum: f64,
+    weight: u64,
+    max: f64,
+    seen: bool,
+}
+
+impl AvgMaxMerge {
+    fn add(&mut self, avg: f64, max: f64, weight: u64) {
+        let weight = weight.max(1);
+        self.sum += avg * weight as f64;
+        self.weight += weight;
+        self.max = self.max.max(max);
+        self.seen = true;
+    }
+
+    fn finish(&self) -> (f64, f64) {
+        if !self.seen {
+            (0.0, 0.0)
+        } else {
+            (self.sum / self.weight.max(1) as f64, self.max)
+        }
+    }
+}
+
+#[derive(Default)]
+struct PressureMerge {
+    cpu_some: AvgMaxMerge,
+    mem_some: AvgMaxMerge,
+    mem_full: AvgMaxMerge,
+    io_some: AvgMaxMerge,
+    io_full: AvgMaxMerge,
+}
+
+impl PressureMerge {
+    fn add(&mut self, pressure: &PressureSummary, weight: u64) {
+        self.cpu_some
+            .add(pressure.cpu_some_avg, pressure.cpu_some_max, weight);
+        self.mem_some
+            .add(pressure.mem_some_avg, pressure.mem_some_max, weight);
+        self.mem_full
+            .add(pressure.mem_full_avg, pressure.mem_full_max, weight);
+        self.io_some
+            .add(pressure.io_some_avg, pressure.io_some_max, weight);
+        self.io_full
+            .add(pressure.io_full_avg, pressure.io_full_max, weight);
+    }
+
+    fn finish(self) -> Option<PressureSummary> {
+        if !self.cpu_some.seen
+            && !self.mem_some.seen
+            && !self.mem_full.seen
+            && !self.io_some.seen
+            && !self.io_full.seen
+        {
+            return None;
+        }
+        let (cpu_some_avg, cpu_some_max) = self.cpu_some.finish();
+        let (mem_some_avg, mem_some_max) = self.mem_some.finish();
+        let (mem_full_avg, mem_full_max) = self.mem_full.finish();
+        let (io_some_avg, io_some_max) = self.io_some.finish();
+        let (io_full_avg, io_full_max) = self.io_full.finish();
+        Some(PressureSummary {
+            cpu_some_avg,
+            cpu_some_max,
+            mem_some_avg,
+            mem_some_max,
+            mem_full_avg,
+            mem_full_max,
+            io_some_avg,
+            io_some_max,
+            io_full_avg,
+            io_full_max,
+        })
+    }
+}
+
+#[derive(Default)]
+struct MemDetailMerge {
+    available: AvgMaxMerge,
+    cached: AvgMaxMerge,
+    buffers: AvgMaxMerge,
+    dirty: AvgMaxMerge,
+    writeback: AvgMaxMerge,
+}
+
+impl MemDetailMerge {
+    fn add(&mut self, detail: &MemDetail, weight: u64) {
+        self.available.add(detail.available_avg, 0.0, weight);
+        self.cached.add(detail.cached_avg, 0.0, weight);
+        self.buffers.add(detail.buffers_avg, 0.0, weight);
+        self.dirty.add(0.0, detail.dirty_max, weight);
+        self.writeback.add(0.0, detail.writeback_max, weight);
+    }
+
+    fn finish(self) -> MemDetail {
+        MemDetail {
+            available_avg: self.available.finish().0,
+            cached_avg: self.cached.finish().0,
+            buffers_avg: self.buffers.finish().0,
+            dirty_max: self.dirty.finish().1,
+            writeback_max: self.writeback.finish().1,
+        }
+    }
+}
+
+#[derive(Default)]
 struct MountMerge {
     latest: Option<MountSummary>,
     sum: f64,
     weight: u64,
     max: f64,
+    inode_sum: f64,
+    inode_max: f64,
 }
 
 impl MountMerge {
     fn add(&mut self, mount: &MountSummary, weight: u64) {
         let weight = weight.max(1);
         self.sum += mount.usage_avg * weight as f64;
+        self.inode_sum += mount.inode_usage_avg * weight as f64;
         self.weight += weight;
         self.max = self.max.max(mount.usage_max);
+        self.inode_max = self.inode_max.max(mount.inode_usage_max);
         self.latest = Some(mount.clone());
     }
 
@@ -176,6 +298,8 @@ impl MountMerge {
         latest.mount = mount;
         latest.usage_avg = self.sum / self.weight.max(1) as f64;
         latest.usage_max = self.max;
+        latest.inode_usage_avg = self.inode_sum / self.weight.max(1) as f64;
+        latest.inode_usage_max = self.inode_max;
         Some(latest)
     }
 }
@@ -184,9 +308,13 @@ impl MountMerge {
 struct DiskMerge {
     sum_read: f64,
     sum_write: f64,
+    sum_util: f64,
+    sum_await: f64,
     weight: u64,
     max_read: f64,
     max_write: f64,
+    max_util: f64,
+    max_await: f64,
     device: String,
     seen: bool,
 }
@@ -196,9 +324,13 @@ impl DiskMerge {
         let weight = weight.max(1);
         self.sum_read += disk.read_avg * weight as f64;
         self.sum_write += disk.write_avg * weight as f64;
+        self.sum_util += disk.util_avg * weight as f64;
+        self.sum_await += disk.await_avg * weight as f64;
         self.weight += weight;
         self.max_read = self.max_read.max(disk.read_max);
         self.max_write = self.max_write.max(disk.write_max);
+        self.max_util = self.max_util.max(disk.util_max);
+        self.max_await = self.max_await.max(disk.await_max);
         self.device = disk.device.clone();
         self.seen = true;
     }
@@ -213,6 +345,10 @@ impl DiskMerge {
             read_max: self.max_read,
             write_avg: self.sum_write / self.weight.max(1) as f64,
             write_max: self.max_write,
+            util_avg: self.sum_util / self.weight.max(1) as f64,
+            util_max: self.max_util,
+            await_avg: self.sum_await / self.weight.max(1) as f64,
+            await_max: self.max_await,
         })
     }
 }
@@ -283,6 +419,10 @@ pub fn build(
     let mut nets: std::collections::BTreeMap<String, IfaceSummary> = Default::default();
     let mut public = TrafficSummary::default();
     let mut private = TrafficSummary::default();
+    let mut pressure = PressureMerge::default();
+    let mut mem_detail = MemDetailMerge::default();
+    let mut core_peak = 0f32;
+    let mut core_peak_index = 0u32;
     let mut alerts = AlertSummary::default();
     let mut peaks = Peaks::default();
     let mut daily_points = Vec::new();
@@ -346,15 +486,35 @@ pub fn build(
             entry.tx_total = entry.tx_total.saturating_add(net.tx_total);
             entry.rx_peak = entry.rx_peak.max(net.rx_peak);
             entry.tx_peak = entry.tx_peak.max(net.tx_peak);
+            entry.rx_errors = entry.rx_errors.saturating_add(net.rx_errors);
+            entry.tx_errors = entry.tx_errors.saturating_add(net.tx_errors);
+            entry.rx_drops = entry.rx_drops.saturating_add(net.rx_drops);
+            entry.tx_drops = entry.tx_drops.saturating_add(net.tx_drops);
         }
         public.rx_total = public.rx_total.saturating_add(day.public.rx_total);
         public.tx_total = public.tx_total.saturating_add(day.public.tx_total);
         public.rx_peak = public.rx_peak.max(day.public.rx_peak);
         public.tx_peak = public.tx_peak.max(day.public.tx_peak);
+        public.rx_errors = public.rx_errors.saturating_add(day.public.rx_errors);
+        public.tx_errors = public.tx_errors.saturating_add(day.public.tx_errors);
+        public.rx_drops = public.rx_drops.saturating_add(day.public.rx_drops);
+        public.tx_drops = public.tx_drops.saturating_add(day.public.tx_drops);
         private.rx_total = private.rx_total.saturating_add(day.private.rx_total);
         private.tx_total = private.tx_total.saturating_add(day.private.tx_total);
         private.rx_peak = private.rx_peak.max(day.private.rx_peak);
         private.tx_peak = private.tx_peak.max(day.private.tx_peak);
+        private.rx_errors = private.rx_errors.saturating_add(day.private.rx_errors);
+        private.tx_errors = private.tx_errors.saturating_add(day.private.tx_errors);
+        private.rx_drops = private.rx_drops.saturating_add(day.private.rx_drops);
+        private.tx_drops = private.tx_drops.saturating_add(day.private.tx_drops);
+        if day.core_peak > core_peak {
+            core_peak = day.core_peak;
+            core_peak_index = day.core_peak_index;
+        }
+        if let Some(p) = &day.pressure {
+            pressure.add(p, weight);
+        }
+        mem_detail.add(&day.mem_detail, weight);
 
         merge_alert(&mut alerts.cpu, &day.alerts.cpu);
         merge_alert(&mut alerts.memory, &day.alerts.memory);
@@ -386,6 +546,15 @@ pub fn build(
                     private_rx_total: day.private.rx_total,
                     private_tx_total: day.private.tx_total,
                     disk_max: day.peaks.disk_usage.value,
+                    disk_end: day
+                        .disk_usage
+                        .iter()
+                        .map(|m| m.usage_end)
+                        .fold(0.0, f64::max),
+                    public_rx_peak: day.public.rx_peak,
+                    public_tx_peak: day.public.tx_peak,
+                    tcp_avg: (day.tcp.avg > 0.0).then_some(day.tcp.avg),
+                    procs_avg: (day.procs.avg > 0.0).then_some(day.procs.avg),
                     temp_avg: day.temp.as_ref().map(|t| t.avg),
                     coverage: day.coverage_pct,
                 });
@@ -479,6 +648,11 @@ pub fn build(
         temp: temp.seen.then(|| temp.finish()),
         alerts,
         peaks,
+        core_peak,
+        core_peak_index,
+        daily: daily_points,
+        pressure: pressure.finish(),
+        mem_detail: mem_detail.finish(),
     }
 }
 
@@ -705,6 +879,8 @@ mod tests {
             date: date.into(),
             interval_secs: 10,
             cores: 2,
+            core_peak: (cpu + 5.0) as f32,
+            core_peak_index: 1,
             mem_total_bytes: 1000,
             samples,
             expected_samples: 8640,
@@ -734,6 +910,7 @@ mod tests {
                 usage_avg: 50.0,
                 usage_max: 55.0,
                 usage_end: 50.0,
+                ..Default::default()
             }],
             disk_io: vec![DiskIoSummary {
                 device: "sda".into(),
@@ -741,6 +918,7 @@ mod tests {
                 read_max: 200.0,
                 write_avg: 50.0,
                 write_max: 100.0,
+                ..Default::default()
             }],
             nets: vec![IfaceSummary {
                 name: "eth0".into(),
@@ -749,12 +927,14 @@ mod tests {
                 tx_total: 500,
                 rx_peak: 10.0,
                 tx_peak: 5.0,
+                ..Default::default()
             }],
             public: TrafficSummary {
                 rx_total: 1000,
                 tx_total: 500,
                 rx_peak: 10.0,
                 tx_peak: 5.0,
+                ..Default::default()
             },
             private: TrafficSummary::default(),
             tcp: metric(10.0, 20.0),
@@ -788,6 +968,8 @@ mod tests {
                 },
                 ..Default::default()
             },
+            pressure: None,
+            mem_detail: Default::default(),
             hourly: vec![],
         }
     }

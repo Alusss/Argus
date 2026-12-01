@@ -48,10 +48,27 @@ Rotated files are stored in `<data_dir>/logs`.
 | Key | Default | Notes |
 |---|---|---|
 | `sample_interval_secs` | `10` | Base tick for fast metrics, 5-300 seconds. |
+| `sample_sync` | `"batch"` | Raw sample durability: `batch`, `always` or `never`. |
+| `sample_sync_secs` | `300` | Maximum fsync interval in `batch` mode, 5-3600 seconds. |
 | `retention_days` | `30` | Raw sample retention, 1-3650 days. |
 | `max_size_mb` | `1024` | Data directory quota; `0` disables the limit. |
 | `summary_retention_days` | `1825` | Daily summary retention, 30-36500 days. |
 | `report_retention_days` | `90` | Generated HTML report retention, 1-3650 days. |
+
+### Sample durability
+
+`sample_sync` controls how often raw samples are fsynced:
+
+- `batch` (default) fsyncs at most once per `sample_sync_secs`. It keeps write
+  amplification low on SSDs and SD cards while bounding worst-case loss to that
+  window if the host loses power.
+- `always` fsyncs every sample for the strongest durability, at one fsync per
+  sampling tick.
+- `never` skips periodic fsync and relies on kernel writeback. A clean shutdown
+  still flushes, but a crash can lose more data.
+
+Before a daily summary is committed, Argus forces a sample sync so a summary can
+never outlive the samples it was built from.
 
 ### `[storage.granularity]`
 

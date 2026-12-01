@@ -9,7 +9,7 @@ use crate::report::aggregate::ReportData;
 use crate::report::charts::Chart;
 use crate::report::insights::{conclusion, overall_level, Insight, InsightLevel};
 use crate::report::ReportKind;
-use crate::util::{format_bytes, format_duration, html_escape};
+use crate::util::{format_bitrate, format_bytes, format_duration, html_escape};
 
 /// BCP 47 language tag for the HTML `lang` attribute. Using the precise
 /// `zh-CN` (rather than bare `zh`) improves screen-reader pronunciation and
@@ -55,6 +55,62 @@ fn t(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
 
 pub fn cid_for(key: &str) -> String {
     format!("argus-{key}")
+}
+
+#[derive(Default)]
+struct OverviewAcc {
+    days: u32,
+    cpu_avg: f64,
+    cpu_max: f64,
+    mem_avg: f64,
+    mem_max: f64,
+    disk_max: f64,
+    disk_end: f64,
+    rx_total: u64,
+    tx_total: u64,
+    coverage: f64,
+}
+
+/// Rows for the period overview table. Short periods list every day; long
+/// periods (quarterly and above) collapse to months so the table stays
+/// readable in email clients.
+fn overview_rows(data: &ReportData) -> Vec<Vec<String>> {
+    let mut grouped: std::collections::BTreeMap<String, OverviewAcc> =
+        std::collections::BTreeMap::new();
+    let monthly = data.daily.len() > 45;
+    for day in &data.daily {
+        let key = if monthly {
+            day.date.format("%Y-%m").to_string()
+        } else {
+            day.date.format("%m-%d").to_string()
+        };
+        let acc = grouped.entry(key).or_default();
+        acc.days += 1;
+        acc.cpu_avg += day.cpu_avg;
+        acc.cpu_max = acc.cpu_max.max(day.cpu_max);
+        acc.mem_avg += day.mem_avg;
+        acc.mem_max = acc.mem_max.max(day.mem_max);
+        acc.disk_max = acc.disk_max.max(day.disk_max);
+        acc.disk_end = day.disk_end;
+        acc.rx_total = acc.rx_total.saturating_add(day.public_rx_total);
+        acc.tx_total = acc.tx_total.saturating_add(day.public_tx_total);
+        acc.coverage += day.coverage as f64;
+    }
+    grouped
+        .into_iter()
+        .map(|(label, acc)| {
+            let days = acc.days.max(1) as f64;
+            vec![
+                label,
+                format!("{:.1}% / {:.1}%", acc.cpu_avg / days, acc.cpu_max),
+                format!("{:.1}% / {:.1}%", acc.mem_avg / days, acc.mem_max),
+                format!("{:.1}% / {:.1}%", acc.disk_max, acc.disk_end),
+                format_bytes(acc.rx_total as f64),
+                format_bytes(acc.tx_total as f64),
+                format!("{:.0}%", acc.coverage / days),
+            ]
+        })
+        .collect()
 }
 
 /// Full report, used for email bodies and uploaded HTML pages.
@@ -138,11 +194,23 @@ pub fn render(
         .map(|m| format!("{} · {}", m.mount, format_bytes(m.avail_bytes as f64)))
         .unwrap_or_else(|| t(lang, "no mount data", "无挂载点数据").to_string());
     let traffic_value = format_bytes(data.total_public_bytes() as f64);
-    let traffic_sub = format!(
-        "↓ {} · ↑ {}",
-        format_bytes(data.public.rx_total as f64),
-        format_bytes(data.public.tx_total as f64)
-    );
+    let traffic_sub = if data.kind == ReportKind::Hourly || data.kind == ReportKind::Daily {
+        format!(
+            "↓ {} · ↑ {}",
+            format_bytes(data.public.rx_total as f64),
+            format_bytes(data.public.tx_total as f64)
+        )
+    } else {
+        let days = data.daily.len().max(1) as f64;
+        format!(
+            "{} {}/{} · ↓ {} · ↑ {}",
+            t(lang, "avg", "日均"),
+            format_bytes(data.total_public_bytes() as f64 / days),
+            t(lang, "day", "天"),
+            format_bytes(data.public.rx_total as f64),
+            format_bytes(data.public.tx_total as f64)
+        )
+    };
     let _ = write!(
         html,
         r#"<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px 10px -6px;"><tr>{}{}{}{}{}</tr></table>"#,
@@ -197,36 +265,59 @@ pub fn render(
         ),
     );
 
-    // Insights
-    let _ = write!(
-        html,
-        r#"<div style="{CARD}"><div style="{H2}">{title}</div>"#,
-        title = t(lang, "Analysis & alerts", "分析与告警")
-    );
-    if insights.is_empty() {
+    // Period overview: daily detail for weekly/monthly, monthly rollup for
+    // quarterly and longer reports.
+    if matches!(
+        data.kind,
+        ReportKind::Weekly
+            | ReportKind::Semimonthly
+            | ReportKind::Monthly
+            | ReportKind::Quarterly
+            | ReportKind::Semiannual
+            | ReportKind::Annual
+    ) && !data.daily.is_empty()
+    {
         let _ = write!(
             html,
-            r#"<div style="{MUTED}">{}</div>"#,
-            t(lang, "No findings.", "暂无分析结果。")
+            r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
+            t(lang, "Period overview", "周期概览")
         );
-    } else {
-        for insight in &insights {
-            let _ = write!(
-                html,
-                r#"<div style="padding:10px 0;border-bottom:1px solid #f1f5f9;">
-<span style="display:inline-block;background:{bg};color:{color};font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-right:8px;">{level}</span>
-<span style="font-size:13px;font-weight:600;color:#0f172a;">{title}</span>
-<div style="font-size:12px;line-height:1.65;color:#475569;margin-top:4px;">{detail}</div>
-</div>"#,
-                bg = insight.level.css_bg(),
-                color = insight.level.css_color(),
-                level = insight.level.label(lang),
-                title = html_escape(&insight.title),
-                detail = html_escape(&insight.detail),
-            );
-        }
+        let rows = overview_rows(data);
+        let _ = write!(
+            html,
+            "{}",
+            table(
+                &[
+                    t(lang, "Date", "日期"),
+                    t(lang, "CPU avg / peak", "CPU 平均 / 峰值"),
+                    t(lang, "Memory avg / peak", "内存平均 / 峰值"),
+                    t(lang, "Disk peak / end", "磁盘峰值 / 期末"),
+                    t(lang, "Download", "下行流量"),
+                    t(lang, "Upload", "上行流量"),
+                    t(lang, "Coverage", "覆盖率"),
+                ],
+                &rows
+            )
+        );
+        let _ = write!(
+            html,
+            r#"<div style="{MUTED}margin-top:8px;">{}</div>"#,
+            if data.daily.len() > 45 {
+                t(
+                    lang,
+                    "Long periods are grouped by month; peaks are the maximum over the month.",
+                    "长周期按月汇总；峰值为该月内的最大值。",
+                )
+            } else {
+                t(
+                    lang,
+                    "Daily values are averaged over each day's samples.",
+                    "每日数值为该日采样的平均值。",
+                )
+            }
+        );
+        let _ = write!(html, "</div>");
     }
-    let _ = write!(html, "</div>");
 
     // Charts
     if !charts.is_empty() {
@@ -258,83 +349,13 @@ pub fn render(
         let _ = write!(html, "</div>");
     }
 
-    // Tables
-    let _ = write!(
-        html,
-        r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
-        t(lang, "System information", "系统信息")
-    );
-    let system_rows = vec![
-        vec![
-            t(lang, "Hostname", "主机名").to_string(),
-            data.hostname.clone(),
-        ],
-        vec![
-            t(lang, "Operating system", "操作系统").to_string(),
-            data.distro.clone(),
-        ],
-        vec![t(lang, "Kernel", "内核").to_string(), data.kernel.clone()],
-        vec![
-            t(lang, "CPU model", "CPU 型号").to_string(),
-            data.cpu_model.clone(),
-        ],
-        vec![
-            t(lang, "CPU cores", "CPU 核心数").to_string(),
-            data.cores.to_string(),
-        ],
-        vec![
-            t(lang, "Memory total", "内存总量").to_string(),
-            format_bytes(data.mem_total_bytes as f64),
-        ],
-        vec![
-            t(lang, "Timezone", "时区").to_string(),
-            data.timezone.clone(),
-        ],
-        vec![
-            t(lang, "Report period", "报告周期").to_string(),
-            data.period.range_text(
-                &data
-                    .timezone
-                    .parse::<chrono_tz::Tz>()
-                    .unwrap_or(chrono_tz::Tz::UTC),
-            ),
-        ],
-        vec![
-            t(lang, "Generated at", "生成时间").to_string(),
-            data.generated_at.format("%Y-%m-%d %H:%M:%S %Z").to_string(),
-        ],
-        vec![
-            t(lang, "Samples", "采样数").to_string(),
-            if data.kind == ReportKind::Hourly {
-                format!(
-                    "{} ({:.1}% of window)",
-                    data.total_samples, data.coverage_pct
-                )
-            } else {
-                format!(
-                    "{} ({} / {} days)",
-                    data.total_samples, data.data_days, data.expected_days
-                )
-            },
-        ],
-    ];
-    let _ = write!(
-        html,
-        "{}",
-        table(
-            &[t(lang, "Item", "项目"), t(lang, "Value", "值")],
-            &system_rows
-        )
-    );
-    let _ = write!(html, "</div>");
-
     // CPU & memory
     let _ = write!(
         html,
         r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
         t(lang, "CPU and memory", "CPU 与内存")
     );
-    let cpu_rows = vec![
+    let mut cpu_rows = vec![
         vec![
             t(lang, "Average", "平均").to_string(),
             format!("{:.2}%", data.cpu.avg),
@@ -388,7 +409,38 @@ pub fn render(
                 data.load.avg1, data.load.avg5, data.load.avg15, data.load.max1
             ),
         ],
+        vec![
+            t(lang, "Memory available average", "可用内存平均").to_string(),
+            format_bytes(data.mem_detail.available_avg),
+        ],
+        vec![
+            t(
+                lang,
+                "Page cache / buffers average",
+                "页缓存 / Buffers 平均",
+            )
+            .to_string(),
+            format!(
+                "{} / {}",
+                format_bytes(data.mem_detail.cached_avg),
+                format_bytes(data.mem_detail.buffers_avg)
+            ),
+        ],
+        vec![
+            t(lang, "Dirty / writeback peak", "脏页 / 回写峰值").to_string(),
+            format!(
+                "{} / {}",
+                format_bytes(data.mem_detail.dirty_max),
+                format_bytes(data.mem_detail.writeback_max)
+            ),
+        ],
     ];
+    if data.core_peak > 0.0 {
+        cpu_rows.push(vec![
+            t(lang, "Hottest CPU core peak", "最热 CPU 核心峰值").to_string(),
+            format!("{:.2}% (cpu{})", data.core_peak, data.core_peak_index),
+        ]);
+    }
     let _ = write!(
         html,
         "{}",
@@ -398,6 +450,58 @@ pub fn render(
         )
     );
     let _ = write!(html, "</div>");
+
+    // Pressure stall information (Linux PSI)
+    if let Some(pressure) = &data.pressure {
+        let _ = write!(
+            html,
+            r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
+            t(lang, "Pressure (PSI)", "压力指标（PSI）")
+        );
+        let rows = vec![
+            vec![
+                t(lang, "CPU some avg / peak", "CPU some 平均 / 峰值").to_string(),
+                format!(
+                    "{:.2}% / {:.2}%",
+                    pressure.cpu_some_avg, pressure.cpu_some_max
+                ),
+            ],
+            vec![
+                t(lang, "Memory some avg / peak", "内存 some 平均 / 峰值").to_string(),
+                format!(
+                    "{:.2}% / {:.2}%",
+                    pressure.mem_some_avg, pressure.mem_some_max
+                ),
+            ],
+            vec![
+                t(lang, "Memory full avg / peak", "内存 full 平均 / 峰值").to_string(),
+                format!(
+                    "{:.2}% / {:.2}%",
+                    pressure.mem_full_avg, pressure.mem_full_max
+                ),
+            ],
+            vec![
+                t(lang, "I/O some avg / peak", "I/O some 平均 / 峰值").to_string(),
+                format!(
+                    "{:.2}% / {:.2}%",
+                    pressure.io_some_avg, pressure.io_some_max
+                ),
+            ],
+            vec![
+                t(lang, "I/O full avg / peak", "I/O full 平均 / 峰值").to_string(),
+                format!(
+                    "{:.2}% / {:.2}%",
+                    pressure.io_full_avg, pressure.io_full_max
+                ),
+            ],
+        ];
+        let _ = write!(
+            html,
+            "{}",
+            table(&[t(lang, "Metric", "指标"), t(lang, "Value", "值")], &rows)
+        );
+        let _ = write!(html, "</div>");
+    }
 
     // Disk
     if !data.mounts.is_empty() {
@@ -419,6 +523,8 @@ pub fn render(
                     format!("{:.1}%", m.usage_avg),
                     format!("{:.1}%", m.usage_max),
                     format!("{:.1}%", m.usage_end),
+                    format!("{}/{}", m.inodes_used, m.inodes_total),
+                    format!("{:.1}% / {:.1}%", m.inode_usage_avg, m.inode_usage_max),
                 ]
             })
             .collect();
@@ -435,6 +541,8 @@ pub fn render(
                     t(lang, "Avg", "平均"),
                     t(lang, "Peak", "峰值"),
                     t(lang, "End", "期末"),
+                    t(lang, "Inodes", "Inode"),
+                    t(lang, "Inode avg/peak", "Inode 平均/峰值"),
                 ],
                 &rows
             )
@@ -459,6 +567,8 @@ pub fn render(
                     format_bytes(d.read_max),
                     format_bytes(d.write_avg),
                     format_bytes(d.write_max),
+                    format!("{:.1}% / {:.1}%", d.util_avg, d.util_max),
+                    format!("{:.2} / {:.2} ms", d.await_avg, d.await_max),
                 ]
             })
             .collect();
@@ -472,6 +582,8 @@ pub fn render(
                     t(lang, "Read peak", "读峰值"),
                     t(lang, "Write avg", "写平均"),
                     t(lang, "Write peak", "写峰值"),
+                    t(lang, "Util avg/peak", "Util 平均/峰值"),
+                    t(lang, "Await avg/peak", "Await 平均/峰值"),
                 ],
                 &rows
             )
@@ -499,8 +611,10 @@ pub fn render(
                     },
                     format_bytes(n.rx_total as f64),
                     format_bytes(n.tx_total as f64),
-                    format_bytes(n.rx_peak),
-                    format_bytes(n.tx_peak),
+                    format_bitrate(n.rx_peak * 8.0),
+                    format_bitrate(n.tx_peak * 8.0),
+                    format!("{} / {}", n.rx_errors, n.tx_errors),
+                    format!("{} / {}", n.rx_drops, n.tx_drops),
                 ]
             })
             .collect();
@@ -509,16 +623,20 @@ pub fn render(
             String::new(),
             format_bytes(data.public.rx_total as f64),
             format_bytes(data.public.tx_total as f64),
-            format_bytes(data.public.rx_peak),
-            format_bytes(data.public.tx_peak),
+            format_bitrate(data.public.rx_peak * 8.0),
+            format_bitrate(data.public.tx_peak * 8.0),
+            format!("{} / {}", data.public.rx_errors, data.public.tx_errors),
+            format!("{} / {}", data.public.rx_drops, data.public.tx_drops),
         ]);
         rows.push(vec![
             t(lang, "Private total", "内网合计").to_string(),
             String::new(),
             format_bytes(data.private.rx_total as f64),
             format_bytes(data.private.tx_total as f64),
-            format_bytes(data.private.rx_peak),
-            format_bytes(data.private.tx_peak),
+            format_bitrate(data.private.rx_peak * 8.0),
+            format_bitrate(data.private.tx_peak * 8.0),
+            format!("{} / {}", data.private.rx_errors, data.private.tx_errors),
+            format!("{} / {}", data.private.rx_drops, data.private.tx_drops),
         ]);
         let _ = write!(
             html,
@@ -531,6 +649,8 @@ pub fn render(
                     t(lang, "Uploaded", "上行流量"),
                     t(lang, "Down peak", "下行峰值"),
                     t(lang, "Up peak", "上行峰值"),
+                    t(lang, "Errors rx/tx", "错误 收/发"),
+                    t(lang, "Drops rx/tx", "丢包 收/发"),
                 ],
                 &rows
             )
@@ -538,33 +658,149 @@ pub fn render(
         let _ = write!(html, "</div>");
     }
 
-    // Alerts
+    // Alerts are only worth a section when a threshold was actually crossed;
+    // an all-zero table adds noise to every routine report.
+    let alerts_hit = [
+        &data.alerts.cpu,
+        &data.alerts.memory,
+        &data.alerts.disk,
+        &data.alerts.bandwidth,
+        &data.alerts.temperature,
+    ]
+    .iter()
+    .any(|m| m.warn_secs > 0 || m.critical_secs > 0);
+    if alerts_hit {
+        let _ = write!(
+            html,
+            r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
+            t(lang, "Alert thresholds", "告警阈值")
+        );
+        let alert_rows = vec![
+            alert_row(lang, "CPU", &data.alerts.cpu),
+            alert_row(lang, "Memory", &data.alerts.memory),
+            alert_row(lang, "Disk", &data.alerts.disk),
+            alert_row(lang, "Bandwidth", &data.alerts.bandwidth),
+            alert_row(lang, "Temperature", &data.alerts.temperature),
+        ];
+        let _ = write!(
+            html,
+            "{}",
+            table(
+                &[
+                    t(lang, "Metric", "指标"),
+                    t(lang, "Warning time", "警告时长"),
+                    t(lang, "Critical time", "严重时长"),
+                    t(lang, "Peak", "峰值"),
+                ],
+                &alert_rows
+            )
+        );
+        let _ = write!(html, "</div>");
+    }
+
+    // Insights
     let _ = write!(
         html,
-        r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
-        t(lang, "Alert thresholds", "告警阈值")
+        r#"<div style="{CARD}"><div style="{H2}">{title}</div>"#,
+        title = t(lang, "Analysis & alerts", "分析与告警")
     );
-    let alert_rows = vec![
-        alert_row(lang, "CPU", &data.alerts.cpu),
-        alert_row(lang, "Memory", &data.alerts.memory),
-        alert_row(lang, "Disk", &data.alerts.disk),
-        alert_row(lang, "Bandwidth", &data.alerts.bandwidth),
-        alert_row(lang, "Temperature", &data.alerts.temperature),
-    ];
-    let _ = write!(
-        html,
-        "{}",
-        table(
-            &[
-                t(lang, "Metric", "指标"),
-                t(lang, "Warning time", "警告时长"),
-                t(lang, "Critical time", "严重时长"),
-                t(lang, "Peak", "峰值"),
-            ],
-            &alert_rows
-        )
-    );
+    if insights.is_empty() {
+        let _ = write!(
+            html,
+            r#"<div style="{MUTED}">{}</div>"#,
+            t(lang, "No findings.", "暂无分析结果。")
+        );
+    } else {
+        for insight in &insights {
+            let _ = write!(
+                html,
+                r#"<div style="padding:10px 0;border-bottom:1px solid #f1f5f9;">
+<span style="display:inline-block;background:{bg};color:{color};font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-right:8px;">{level}</span>
+<span style="font-size:13px;font-weight:600;color:#0f172a;">{title}</span>
+<div style="font-size:12px;line-height:1.65;color:#475569;margin-top:4px;">{detail}</div>
+</div>"#,
+                bg = insight.level.css_bg(),
+                color = insight.level.css_color(),
+                level = insight.level.label(lang),
+                title = html_escape(&insight.title),
+                detail = html_escape(&insight.detail),
+            );
+        }
+    }
     let _ = write!(html, "</div>");
+
+    // Tables. Static host details add little to a frequent hourly email; they
+    // stay in daily and longer reports where the audience is broader.
+    if data.kind != ReportKind::Hourly {
+        let _ = write!(
+            html,
+            r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
+            t(lang, "System information", "系统信息")
+        );
+        let system_rows = vec![
+            vec![
+                t(lang, "Hostname", "主机名").to_string(),
+                data.hostname.clone(),
+            ],
+            vec![
+                t(lang, "Operating system", "操作系统").to_string(),
+                data.distro.clone(),
+            ],
+            vec![t(lang, "Kernel", "内核").to_string(), data.kernel.clone()],
+            vec![
+                t(lang, "CPU model", "CPU 型号").to_string(),
+                data.cpu_model.clone(),
+            ],
+            vec![
+                t(lang, "CPU cores", "CPU 核心数").to_string(),
+                data.cores.to_string(),
+            ],
+            vec![
+                t(lang, "Memory total", "内存总量").to_string(),
+                format_bytes(data.mem_total_bytes as f64),
+            ],
+            vec![
+                t(lang, "Timezone", "时区").to_string(),
+                data.timezone.clone(),
+            ],
+            vec![
+                t(lang, "Report period", "报告周期").to_string(),
+                data.period.range_text(
+                    &data
+                        .timezone
+                        .parse::<chrono_tz::Tz>()
+                        .unwrap_or(chrono_tz::Tz::UTC),
+                ),
+            ],
+            vec![
+                t(lang, "Generated at", "生成时间").to_string(),
+                data.generated_at.format("%Y-%m-%d %H:%M:%S %Z").to_string(),
+            ],
+            vec![
+                t(lang, "Samples", "采样数").to_string(),
+                if data.kind == ReportKind::Hourly {
+                    format!(
+                        "{} ({:.1}% of window)",
+                        data.total_samples, data.coverage_pct
+                    )
+                } else {
+                    format!(
+                        "{} ({} / {} days)",
+                        data.total_samples, data.data_days, data.expected_days
+                    )
+                },
+            ],
+        ];
+        let _ = write!(
+            html,
+            "{}",
+            table(
+                &[t(lang, "Item", "项目"), t(lang, "Value", "值")],
+                &system_rows
+            )
+        );
+        let _ = write!(html, "</div>");
+    }
 
     // Footer
     let _ = write!(
@@ -881,6 +1117,7 @@ mod tests {
                 usage_avg: 50.0,
                 usage_max: 55.0,
                 usage_end: 50.0,
+                ..Default::default()
             }],
             disks: vec![],
             nets: vec![],
@@ -895,6 +1132,11 @@ mod tests {
             temp: None,
             alerts: Default::default(),
             peaks: Peaks::default(),
+            core_peak: 0.0,
+            core_peak_index: 0,
+            daily: vec![],
+            pressure: None,
+            mem_detail: Default::default(),
         }
     }
 

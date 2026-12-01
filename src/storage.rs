@@ -6,14 +6,14 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{Config, SampleSync};
 use crate::sample::Sample;
 use crate::summary::DailySummary;
 
@@ -72,6 +72,14 @@ fn resync_sample_offset(bytes: &[u8], start: usize) -> Option<usize> {
 struct SampleWriter {
     date: NaiveDate,
     file: File,
+    last_sync: Instant,
+}
+
+impl Drop for SampleWriter {
+    fn drop(&mut self) {
+        // Even "never" mode should not lose buffered data on a clean shutdown.
+        let _ = self.file.sync_all();
+    }
 }
 
 pub struct Store {
@@ -82,6 +90,8 @@ pub struct Store {
     state_path: PathBuf,
     tz: Tz,
     writer: Mutex<Option<SampleWriter>>,
+    sample_sync: SampleSync,
+    sample_sync_secs: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -161,6 +171,8 @@ impl Store {
             state_path: cfg.state_path(),
             tz: cfg.tz()?,
             writer: Mutex::new(None),
+            sample_sync: cfg.storage.sample_sync,
+            sample_sync_secs: cfg.storage.sample_sync_secs,
         })
     }
 
@@ -216,7 +228,11 @@ impl Store {
                 file.set_len(offset as u64)?;
             }
         }
-        Ok(SampleWriter { date, file })
+        Ok(SampleWriter {
+            date,
+            file,
+            last_sync: Instant::now(),
+        })
     }
 
     pub fn append_sample(&self, sample: &Sample) -> Result<()> {
@@ -242,10 +258,22 @@ impl Store {
             .write_all(&(encoded.len() as u32).to_le_bytes())?;
         writer.file.write_all(&encoded)?;
         writer.file.flush()?;
-        // Summaries/reports/state are fsynced via atomic_write. Sync samples too
-        // so a power loss cannot leave a newer summary than its source samples
-        // (sample intervals are >= 5s, so this is not a hot path).
-        writer.file.sync_all()?;
+        // Summaries/reports/state are fsynced via atomic_write. Samples follow
+        // the configured durability policy; save_summary() forces a sync first
+        // so a summary can never outlive the samples it was built from.
+        match self.sample_sync {
+            SampleSync::Always => {
+                writer.file.sync_all()?;
+                writer.last_sync = Instant::now();
+            }
+            SampleSync::Batch => {
+                if writer.last_sync.elapsed() >= Duration::from_secs(self.sample_sync_secs) {
+                    writer.file.sync_all()?;
+                    writer.last_sync = Instant::now();
+                }
+            }
+            SampleSync::Never => {}
+        }
         Ok(())
     }
 
@@ -314,7 +342,23 @@ impl Store {
         Ok(None)
     }
 
+    /// Force pending sample writes to disk. Called before a derived summary is
+    /// committed so batch/never modes cannot persist a summary whose source
+    /// samples are still only in the page cache.
+    pub fn sync_samples(&self) -> Result<()> {
+        let mut guard = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(writer) = guard.as_mut() {
+            writer.file.sync_all()?;
+            writer.last_sync = Instant::now();
+        }
+        Ok(())
+    }
+
     pub fn save_summary(&self, summary: &DailySummary) -> Result<()> {
+        self.sync_samples()?;
         let date = NaiveDate::parse_from_str(&summary.date, "%Y-%m-%d")
             .with_context(|| format!("invalid summary date {}", summary.date))?;
         let path = self.summary_path(date);

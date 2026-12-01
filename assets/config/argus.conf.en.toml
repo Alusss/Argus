@@ -63,6 +63,21 @@ backups = 5
 # IO and disk; 30 is lighter.
 sample_interval_secs = 10
 
+# Durability policy for raw sample appends.
+# "batch": fsync at most once per sample_sync_secs. Lowest IO while bounding
+#          worst-case loss to that window if the host loses power.
+# "always": fsync after every sample. Strongest durability, one fsync per tick.
+# "never": rely on kernel writeback; no periodic fsync (clean shutdown still
+#          flushes). Lowest IO, but a crash can lose more data.
+# Batch is the default because a monitoring host on cloud storage rarely loses
+# power, and per-sample fsync multiplies write amplification on SD cards/SSDs.
+# Suggested: batch.
+sample_sync = "batch"
+
+# Maximum interval between sample fsyncs when sample_sync = "batch".
+# Suggested: 300 (5 minutes). Range: 5-3600.
+sample_sync_secs = 300
+
 # Days to keep raw samples.
 # Suggested: 30. Range: 1-3650. Daily reports need at least one day.
 retention_days = 30
