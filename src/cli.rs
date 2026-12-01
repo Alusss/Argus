@@ -1,0 +1,469 @@
+//! Command-line interface.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use clap::{Parser, Subcommand, ValueEnum};
+
+use crate::config::{self, ensure_dirs, init_config, Config, Language};
+use crate::daemon;
+use crate::report::{Period, ReportKind};
+use crate::scheduler;
+use crate::setup;
+use crate::storage::Store;
+use crate::summary::summarize_day;
+use crate::util::format_bytes;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum LangArg {
+    En,
+    Zh,
+}
+
+impl From<LangArg> for Language {
+    fn from(value: LangArg) -> Self {
+        match value {
+            LangArg::En => Language::En,
+            LangArg::Zh => Language::Zh,
+        }
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "argus",
+    version,
+    about = "Lightweight Linux server monitoring with scheduled HTML reports",
+    long_about = None
+)]
+pub struct Cli {
+    /// Configuration file
+    #[arg(
+        short,
+        long,
+        global = true,
+        default_value = config::DEFAULT_CONFIG_PATH,
+        env = "ARGUS_CONFIG"
+    )]
+    pub config: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run the monitoring daemon (collector + scheduler)
+    Run,
+    /// Write a new commented configuration file
+    Init {
+        /// Template language
+        #[arg(long, value_enum)]
+        lang: Option<LangArg>,
+        /// Overwrite an existing configuration
+        #[arg(long)]
+        force: bool,
+    },
+    /// Interactive first-run setup wizard
+    Setup {
+        /// Template and prompt language
+        #[arg(long, value_enum)]
+        lang: Option<LangArg>,
+        /// Overwrite an existing configuration from the template
+        #[arg(long)]
+        force: bool,
+        /// Do not prompt; write a default configuration
+        #[arg(long)]
+        non_interactive: bool,
+    },
+    /// Validate the configuration and environment
+    Check,
+    /// Collect one sample and print it (diagnostics)
+    CollectOnce {
+        /// Print the raw sample as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build daily summaries from stored samples
+    Summary {
+        /// Day to summarize (YYYY-MM-DD, default: yesterday)
+        #[arg(long)]
+        date: Option<String>,
+        /// Summarize every day that has samples
+        #[arg(long)]
+        all: bool,
+        /// Rebuild summaries that already exist
+        #[arg(long)]
+        force: bool,
+    },
+    /// Generate a report now
+    Report {
+        /// daily, weekly, semimonthly, monthly, quarterly, semiannual or annual
+        #[arg(long, default_value = "daily")]
+        kind: String,
+        /// Day inside the reporting period (YYYY-MM-DD, default: yesterday)
+        #[arg(long)]
+        date: Option<String>,
+        /// Exact period key (for example 2026-11 or 2026-W48)
+        #[arg(long)]
+        period: Option<String>,
+        /// Generate and store the report without sending email
+        #[arg(long)]
+        no_email: bool,
+    },
+    /// Send a test email using the configured SMTP settings
+    TestEmail {
+        /// Override recipients (repeatable)
+        #[arg(long = "to")]
+        to: Vec<String>,
+    },
+    /// Show configuration, storage and schedule status
+    Status {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print version information
+    Version,
+}
+
+pub fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Run => daemon::run(&cli.config),
+        Command::Init { lang, force } => {
+            let lang = lang.map(Language::from).unwrap_or(Language::En);
+            init_config(&cli.config, lang, force)?;
+            setup::init_hint(&cli.config, lang);
+            Ok(())
+        }
+        Command::Setup {
+            lang,
+            force,
+            non_interactive,
+        } => setup::run(
+            &cli.config,
+            lang.map(Language::from),
+            force,
+            non_interactive,
+        ),
+        Command::Check => {
+            let ok = setup::check(&cli.config)?;
+            if !ok {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        Command::CollectOnce { json } => {
+            crate::logging::init_stderr(tracing::Level::WARN)?;
+            daemon::collect_once(&cli.config, json)
+        }
+        Command::Summary { date, all, force } => run_summary(&cli.config, date, all, force),
+        Command::Report {
+            kind,
+            date,
+            period,
+            no_email,
+        } => run_report(&cli.config, &kind, date, period, no_email),
+        Command::TestEmail { to } => run_test_email(&cli.config, to),
+        Command::Status { json } => run_status(&cli.config, json),
+        Command::Version => {
+            println!("argus {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+    }
+}
+
+fn load_store(config_path: &Path) -> Result<(Config, Store)> {
+    let cfg = Config::load(config_path)?;
+    ensure_dirs(&cfg)?;
+    let store = Store::new(&cfg)?;
+    Ok((cfg, store))
+}
+
+fn parse_date(value: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .with_context(|| format!("invalid date '{value}' (expected YYYY-MM-DD)"))
+}
+
+fn local_now(cfg: &Config) -> Result<DateTime<chrono_tz::Tz>> {
+    Ok(Utc::now().with_timezone(&cfg.tz()?))
+}
+
+fn run_summary(config_path: &Path, date: Option<String>, all: bool, force: bool) -> Result<()> {
+    let (cfg, store) = load_store(config_path)?;
+    let tz = cfg.tz()?;
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let days = if all {
+        store.sample_days()
+    } else {
+        vec![match date {
+            Some(value) => parse_date(&value)?,
+            None => today - Duration::days(1),
+        }]
+    };
+    if days.is_empty() {
+        println!("No samples found under {}", cfg.data_dir().display());
+        return Ok(());
+    }
+    let mut built = 0usize;
+    for day in days {
+        if !force && store.has_summary(day) {
+            println!("{day}: summary exists (use --force to rebuild)");
+            continue;
+        }
+        let samples = store.read_day(day)?;
+        if samples.is_empty() {
+            println!("{day}: no samples");
+            continue;
+        }
+        let summary = summarize_day(&cfg, day, &samples);
+        store.save_summary(&summary)?;
+        built += 1;
+        println!(
+            "{day}: {} samples, coverage {:.1}%, peak CPU {:.1}%, peak memory {:.1}%",
+            summary.samples, summary.coverage_pct, summary.cpu.max, summary.mem.max
+        );
+    }
+    println!("Summaries written: {built}");
+    Ok(())
+}
+
+fn resolve_period(kind: ReportKind, key: &str, lang: Language, today: NaiveDate) -> Result<Period> {
+    for offset in 0..=1100 {
+        let date = today - Duration::days(offset);
+        let period = kind.period_containing(date, lang);
+        if period.key == key {
+            return Ok(period);
+        }
+    }
+    bail!(
+        "no {} period with key '{}' in the last three years",
+        kind.config_name(),
+        key
+    )
+}
+
+fn run_report(
+    config_path: &Path,
+    kind: &str,
+    date: Option<String>,
+    period_key: Option<String>,
+    no_email: bool,
+) -> Result<()> {
+    crate::logging::init_stderr(tracing::Level::WARN)?;
+    let (cfg, store) = load_store(config_path)?;
+    let kind = kind.parse::<ReportKind>()?;
+    let lang = cfg.general.language;
+    let now = local_now(&cfg)?;
+    let period = if let Some(key) = period_key {
+        resolve_period(kind, &key, lang, now.date_naive())?
+    } else {
+        let date = match date {
+            Some(value) => parse_date(&value)?,
+            None => now.date_naive() - Duration::days(1),
+        };
+        kind.period_containing(date, lang)
+    };
+    let outcome = scheduler::generate_report(&cfg, &store, kind, period, now, !no_email)?;
+    println!("Report:   {}", outcome.period.label);
+    println!("Key:      {}", outcome.period.key);
+    println!("Stored:   {}", outcome.path.display());
+    if let Some(url) = &outcome.url {
+        println!("URL:      {url}");
+    }
+    println!(
+        "Email:    {}",
+        if outcome.emailed {
+            "sent"
+        } else if cfg.email.enabled && no_email {
+            "skipped (--no-email)"
+        } else {
+            "not sent"
+        }
+    );
+    Ok(())
+}
+
+fn run_test_email(config_path: &Path, to: Vec<String>) -> Result<()> {
+    let mut cfg = Config::load(config_path)?;
+    if !cfg.email.enabled {
+        bail!("email is disabled; set email.enabled = true in the configuration first");
+    }
+    if !to.is_empty() {
+        cfg.email.recipients = to;
+    }
+    crate::delivery::email::send_test(&cfg)?;
+    println!("Test email sent to {}", cfg.email.recipients.join(", "));
+    Ok(())
+}
+
+fn format_ts(ts: i64, tz: &chrono_tz::Tz) -> String {
+    DateTime::<Utc>::from_timestamp(ts, 0)
+        .map(|dt| {
+            dt.with_timezone(tz)
+                .format("%Y-%m-%d %H:%M:%S %Z")
+                .to_string()
+        })
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn run_status(config_path: &Path, json: bool) -> Result<()> {
+    let (cfg, store) = load_store(config_path)?;
+    let tz = cfg.tz()?;
+    let now = Utc::now().with_timezone(&tz);
+    let state = store.load_state();
+    let usage = store.usage();
+    let sample_days = store.sample_days();
+    let summary_days = store.summary_days();
+    let last_sample = store.last_sample()?;
+    let schedules: Vec<(ReportKind, bool, String, Option<String>)> = ReportKind::ALL
+        .iter()
+        .map(|kind| {
+            let schedule = cfg.report_schedule(*kind);
+            let next = kind
+                .next_due(now, schedule)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M %Z").to_string());
+            (*kind, schedule.enabled, schedule.send_time.clone(), next)
+        })
+        .collect();
+
+    if json {
+        let schedules_json: Vec<serde_json::Value> = schedules
+            .iter()
+            .map(|(kind, enabled, send_time, next)| {
+                serde_json::json!({
+                    "kind": kind.config_name(),
+                    "enabled": enabled,
+                    "send_time": send_time,
+                    "next_due": next,
+                })
+            })
+            .collect();
+        let sent: Vec<serde_json::Value> = state
+            .sent
+            .iter()
+            .map(|(kind, record)| {
+                serde_json::json!({
+                    "kind": kind,
+                    "period": record.period,
+                    "status": record.status,
+                    "sent_at": format_ts(record.sent_at, &tz),
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "config": config_path,
+            "hostname": cfg.display_hostname(),
+            "timezone": cfg.general.timezone,
+            "language": cfg.general.language.code(),
+            "data_dir": cfg.data_dir(),
+            "sample_interval_secs": cfg.storage.sample_interval_secs,
+            "retention_days": cfg.storage.retention_days,
+            "quota_mb": cfg.storage.max_size_mb,
+            "samples_bytes": usage.samples_bytes,
+            "summaries_bytes": usage.summaries_bytes,
+            "reports_bytes": usage.reports_bytes,
+            "logs_bytes": usage.logs_bytes,
+            "sample_days": sample_days.len(),
+            "summary_days": summary_days.len(),
+            "last_sample": last_sample.as_ref().map(|s| format_ts(s.ts, &tz)),
+            "email_enabled": cfg.email.enabled,
+            "kodo_enabled": cfg.kodo.enabled,
+            "installed_at": state.installed_at.map(|ts| format_ts(ts, &tz)),
+            "schedules": schedules_json,
+            "sent": sent,
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+
+    println!("Argus {}", env!("CARGO_PKG_VERSION"));
+    println!("Config:     {}", config_path.display());
+    println!("Host:       {}", cfg.display_hostname());
+    println!("Timezone:   {}", cfg.general.timezone);
+    println!("Language:   {}", cfg.general.language.label());
+    println!("Data:       {}", cfg.data_dir().display());
+    println!(
+        "Storage:    {} samples / {} summaries / {} reports / {} logs",
+        format_bytes(usage.samples_bytes as f64),
+        format_bytes(usage.summaries_bytes as f64),
+        format_bytes(usage.reports_bytes as f64),
+        format_bytes(usage.logs_bytes as f64)
+    );
+    println!(
+        "Quota:      {} (retention {} days)",
+        if cfg.storage.max_size_mb == 0 {
+            "unlimited".to_string()
+        } else {
+            format!("{} MB", cfg.storage.max_size_mb)
+        },
+        cfg.storage.retention_days
+    );
+    println!(
+        "Samples:    {} days, last {}",
+        sample_days.len(),
+        last_sample
+            .as_ref()
+            .map(|s| format_ts(s.ts, &tz))
+            .unwrap_or_else(|| "never".to_string())
+    );
+    println!(
+        "Summaries:  {} days, last {}",
+        summary_days.len(),
+        state.last_summary.as_deref().unwrap_or("-")
+    );
+    println!(
+        "Installed:  {}",
+        state
+            .installed_at
+            .map(|ts| format_ts(ts, &tz))
+            .unwrap_or_else(|| "-".to_string())
+    );
+    println!(
+        "Email:      {}",
+        if cfg.email.enabled {
+            format!("enabled ({} recipients)", cfg.email.recipients.len())
+        } else {
+            "disabled".to_string()
+        }
+    );
+    println!(
+        "Kodo:       {}",
+        if cfg.kodo.enabled {
+            format!("enabled ({})", cfg.kodo.bucket)
+        } else {
+            "disabled".to_string()
+        }
+    );
+    println!();
+    println!("Reports:");
+    for (kind, enabled, send_time, next) in schedules {
+        if enabled {
+            println!(
+                "  {:<12} {:>5}  next {}",
+                kind.config_name(),
+                send_time,
+                next.unwrap_or_else(|| "-".to_string())
+            );
+        } else {
+            println!("  {:<12} disabled", kind.config_name());
+        }
+    }
+    if !state.sent.is_empty() {
+        println!();
+        println!("Last delivered:");
+        for (kind, record) in &state.sent {
+            println!(
+                "  {:<12} {} ({}, {})",
+                kind,
+                record.period,
+                record.status,
+                format_ts(record.sent_at, &tz)
+            );
+        }
+    }
+    Ok(())
+}
