@@ -185,8 +185,7 @@ pub fn parse_diskstats(text: &str) -> HashMap<String, DiskCounters> {
 }
 
 fn is_physical_disk(name: &str) -> bool {
-    const PREFIXES: &[&str] = &["sd", "vd", "xvd", "hd", "nvme", "mmcblk"];
-    if !PREFIXES.iter().any(|p| name.starts_with(p)) {
+    if !has_physical_prefix(name) {
         return false;
     }
     let sys_block = Path::new("/sys/block");
@@ -195,6 +194,19 @@ fn is_physical_disk(name: &str) -> bool {
     } else {
         true
     }
+}
+
+fn has_physical_prefix(name: &str) -> bool {
+    const PREFIXES: &[&str] = &["sd", "vd", "xvd", "hd", "nvme", "mmcblk"];
+    if !PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return false;
+    }
+    // Whole-disk names for sd/vd/xvd/hd never end in a digit; partitions do.
+    // nvme0n1 and mmcblk0 are whole disks and may end in a digit.
+    if name.starts_with("nvme") || name.starts_with("mmcblk") {
+        return true;
+    }
+    !name.chars().last().is_some_and(|c| c.is_ascii_digit())
 }
 
 pub fn read_diskstats(cfg: &CollectConfig) -> HashMap<String, DiskCounters> {
@@ -345,9 +357,11 @@ mod tests {
 
     #[test]
     fn filters_virtual_disks() {
-        assert!(is_physical_disk("sda"));
-        assert!(!is_physical_disk("loop0"));
-        assert!(!is_physical_disk("dm-0"));
-        assert!(!is_physical_disk("sda1"));
+        assert!(has_physical_prefix("sda"));
+        assert!(has_physical_prefix("nvme0n1"));
+        assert!(has_physical_prefix("vda"));
+        assert!(!has_physical_prefix("loop0"));
+        assert!(!has_physical_prefix("dm-0"));
+        assert!(!has_physical_prefix("sda1"));
     }
 }
