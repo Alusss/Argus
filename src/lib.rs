@@ -2,6 +2,7 @@
 
 pub mod collector;
 pub mod config;
+pub mod delivery;
 pub mod logging;
 pub mod report;
 pub mod sample;
