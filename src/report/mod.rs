@@ -637,7 +637,10 @@ mod tests {
             ReportKind::parse_hourly_key("2026-12-01T07"),
             Some((date, 7))
         );
-        assert_eq!(ReportKind::parse_hourly_key("2026-12-01T00"), Some((date, 0)));
+        assert_eq!(
+            ReportKind::parse_hourly_key("2026-12-01T00"),
+            Some((date, 0))
+        );
         assert_eq!(ReportKind::parse_hourly_key("2026-12-01T24"), None);
         assert_eq!(ReportKind::parse_hourly_key("2026-12-01T7"), None);
         assert_eq!(ReportKind::parse_hourly_key("2026-12-01"), None);
