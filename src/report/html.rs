@@ -665,7 +665,7 @@ pub fn render(
                     t(lang, "down", "下行"),
                     data.public.rx_peak / cap * 100.0,
                     format_bitrate(data.public.rx_peak * 8.0),
-                    format_bitrate(cap)
+                    format_bitrate(cap * 8.0)
                 ));
             }
             if let Some(cap) = up_cap {
@@ -674,7 +674,7 @@ pub fn render(
                     t(lang, "up", "上行"),
                     data.public.tx_peak / cap * 100.0,
                     format_bitrate(data.public.tx_peak * 8.0),
-                    format_bitrate(cap)
+                    format_bitrate(cap * 8.0)
                 ));
             }
             let _ = write!(
@@ -1071,7 +1071,7 @@ mod tests {
     use crate::report::charts::Chart;
     use crate::report::{Period, ReportKind};
     use crate::summary::{
-        CpuBreakdown, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
+        CpuBreakdown, IfaceSummary, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
     };
     use chrono::NaiveDate;
 
@@ -1190,6 +1190,26 @@ mod tests {
             &crate::config::Config::default(),
         );
         assert!(web.contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn bandwidth_note_uses_bits_for_cap_display() {
+        let mut d = data();
+        d.public.rx_peak = 375_000.0;
+        d.public.tx_peak = 187_500.0;
+        d.nets = vec![IfaceSummary {
+            name: "eth0".into(),
+            kind: crate::sample::IfaceKind::Public,
+            rx_peak: 375_000.0,
+            tx_peak: 187_500.0,
+            ..Default::default()
+        }];
+        let mut cfg = crate::config::Config::default();
+        cfg.network.public_downlink_mbps = 3.0;
+        cfg.network.public_uplink_mbps = 3.0;
+        let html = render(&d, &[], Embed::Cid, &cfg);
+        assert!(html.contains("3.00 Mbps / 3.00 Mbps"), "{html}");
+        assert!(html.contains("1.50 Mbps / 3.00 Mbps"), "{html}");
     }
 
     #[test]
