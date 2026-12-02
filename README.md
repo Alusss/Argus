@@ -135,10 +135,14 @@ Each report contains:
 - KPI cards: CPU, memory, disk peak, public traffic and data coverage.
 - Rule-based analysis and alerts (CPU, memory, swap, disk, load, temperature,
   bandwidth, coverage and threshold durations).
-- PNG charts rendered with pure-Rust `plotters`: CPU, memory, load, temperature,
-  public network traffic and per-mount disk usage.
-- Tables: system information, CPU breakdown, memory/swap/load, disk usage, disk
-  throughput, network interfaces and alert thresholds.
+- Period-aware layout: compact hourly reports, a 24-hour profile for daily
+  reports, and a daily/monthly overview table for weekly and longer periods.
+- PNG charts rendered with pure-Rust `plotters`: CPU and memory average/peak,
+  load, temperature, public network throughput, per-mount disk usage, and a
+  disk-usage trend for weekly and longer reports.
+- Tables: system information, per-core CPU peak, CPU breakdown, memory detail,
+  PSI, disk usage/inodes, disk utilization/latency, network errors/drops and
+  alert thresholds.
 - A plain-text alternative for email clients that reject HTML.
 
 | Report | Period covered | Default |
