@@ -228,6 +228,15 @@ else
         >/dev/null 2>&1 || true
 fi
 
+# Validate the generated/edited configuration and create its data and log
+# directories before systemd starts. With ProtectSystem=strict, a missing
+# /var/lib/argus cannot be created by the hardened service itself.
+if ! /usr/local/bin/argus check >/dev/null 2>&1; then
+    say "Configuration or directory validation failed. Run: argus check" \
+        "配置或目录校验失败。请运行：argus check" >&2
+    exit 1
+fi
+
 # --- start ------------------------------------------------------------------
 say "Enabling and starting the argus service ..." "正在启用并启动 argus 服务 ..."
 systemctl enable argus >/dev/null 2>&1 || true
