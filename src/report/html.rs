@@ -881,6 +881,16 @@ pub fn render(
                     "设置 uplink.free_quota_gb 后可启用额度预警。"
                 )
             );
+        } else if uplink.thresholds.is_empty() {
+            let _ = write!(
+                html,
+                r#"<div style="{MUTED}margin-top:8px;">{}</div>"#,
+                t(
+                    lang,
+                    "No warning thresholds are configured.",
+                    "未配置流量预警阈值。"
+                )
+            );
         } else {
             let mut chips = Vec::new();
             for threshold in &uplink.thresholds {

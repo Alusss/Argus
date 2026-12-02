@@ -355,7 +355,13 @@ fn group_months(data: &ReportData, period: &Period) -> Vec<UplinkPoint> {
 
 fn scale_to_total(points: &mut [UplinkPoint], total: u64) {
     let sum: u64 = points.iter().map(|point| point.bytes).sum();
-    if total == 0 || sum == 0 || sum == total {
+    if total == 0 || sum == total {
+        return;
+    }
+    if sum == 0 {
+        if let Some(last) = points.last_mut() {
+            last.bytes = total;
+        }
         return;
     }
     let factor = total as f64 / sum as f64;
