@@ -442,7 +442,14 @@ impl Store {
         let mut report = CleanupReport::default();
         let sample_cutoff = today - chrono::Duration::days(cfg.storage.retention_days as i64 - 1);
         let summary_cutoff =
-            today - chrono::Duration::days(cfg.storage.summary_retention_days as i64 - 1);
+            today - chrono::Duration::days(cfg.effective_summary_retention_days() as i64 - 1);
+        // Quota cleanup must not delete the key-data window needed by enabled
+        // long reports. Retention cleanup above may still remove older data.
+        let protected_summaries_from = if cfg.storage.auto_summary_retention {
+            today - chrono::Duration::days(cfg.required_summary_days() as i64 - 1)
+        } else {
+            today
+        };
 
         // Deletion order follows the documented policy: reports first (hourly
         // reports are the most numerous), then raw samples, then summaries.
@@ -531,7 +538,10 @@ impl Store {
                     }
                     continue;
                 }
-                let oldest_summary = self.summary_days().into_iter().find(|d| *d < today);
+                let oldest_summary = self
+                    .summary_days()
+                    .into_iter()
+                    .find(|d| *d < today && *d < protected_summaries_from);
                 if let Some(date) = oldest_summary {
                     let path = self.summary_path(date);
                     let size = file_size(&path);
@@ -552,7 +562,8 @@ impl Store {
                 tracing::warn!(
                     limit_mb = cfg.storage.max_size_mb,
                     used_bytes = used,
-                    "storage quota exceeded but only current-day data remains"
+                    required_summary_days = cfg.required_summary_days(),
+                    "storage quota exceeded; protected summaries for enabled reports were kept"
                 );
                 break;
             }

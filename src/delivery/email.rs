@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use lettre::message::header::{ContentId, ContentType};
+use lettre::message::header::{ContentDisposition, ContentId, ContentType};
 use lettre::message::{Mailbox, Message, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{SmtpTransport, Transport};
@@ -15,6 +15,13 @@ use crate::config::{Config, SmtpSecurity};
 pub struct InlineImage {
     pub cid: String,
     pub filename: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub filename: String,
+    pub content_type: String,
     pub data: Vec<u8>,
 }
 
@@ -44,6 +51,7 @@ fn build_message(
     html: &str,
     text: &str,
     images: &[InlineImage],
+    attachments: &[Attachment],
 ) -> Result<Message> {
     let from_address = cfg
         .email
@@ -69,11 +77,8 @@ fn build_message(
         builder = builder.to(Mailbox::new(None, address));
     }
 
-    let message = if images.is_empty() {
-        builder.multipart(MultiPart::alternative_plain_html(
-            text.to_string(),
-            html.to_string(),
-        ))?
+    let body = if images.is_empty() {
+        MultiPart::alternative_plain_html(text.to_string(), html.to_string())
     } else {
         let mut related = MultiPart::related().singlepart(SinglePart::html(html.to_string()));
         for image in images {
@@ -84,10 +89,27 @@ fn build_message(
                 .body(image.data.clone());
             related = related.singlepart(part);
         }
-        let multipart = MultiPart::alternative()
+        MultiPart::alternative()
             .singlepart(SinglePart::plain(text.to_string()))
-            .multipart(related);
-        builder.multipart(multipart)?
+            .multipart(related)
+    };
+
+    let message = if attachments.is_empty() {
+        builder.multipart(body)?
+    } else {
+        let mut mixed = MultiPart::mixed().multipart(body);
+        for attachment in attachments {
+            let content_type = ContentType::parse(&attachment.content_type).with_context(|| {
+                format!("invalid attachment type '{}'", attachment.content_type)
+            })?;
+            mixed = mixed.singlepart(
+                SinglePart::builder()
+                    .header(content_type)
+                    .header(ContentDisposition::attachment(&attachment.filename))
+                    .body(attachment.data.clone()),
+            );
+        }
+        builder.multipart(mixed)?
     };
     Ok(message)
 }
@@ -99,6 +121,7 @@ pub fn send(
     html: &str,
     text: &str,
     images: &[InlineImage],
+    attachments: &[Attachment],
 ) -> Result<()> {
     if !cfg.email.enabled {
         bail!("email delivery is disabled in the configuration");
@@ -106,13 +129,14 @@ pub fn send(
     if cfg.email.recipients.is_empty() {
         bail!("email.recipients is empty");
     }
-    let message = build_message(cfg, subject, html, text, images)?;
+    let message = build_message(cfg, subject, html, text, images, attachments)?;
     let transport = transport(cfg)?;
     transport.send(&message).context("SMTP delivery failed")?;
     tracing::info!(
         recipients = cfg.email.recipients.len(),
         subject = %subject,
         images = images.len(),
+        attachments = attachments.len(),
         html_bytes = html.len(),
         "report email sent"
     );
@@ -146,7 +170,7 @@ pub fn send_test(cfg: &Config) -> Result<()> {
             ),
         ),
     };
-    send(cfg, &subject, &html, &text, &[])
+    send(cfg, &subject, &html, &text, &[], &[])
 }
 
 /// Parse a mailbox for validation without sending.
@@ -179,7 +203,7 @@ mod tests {
             filename: "cpu.png".into(),
             data: vec![1, 2, 3],
         }];
-        let message = build_message(&cfg, "subject", "<p>hi</p>", "hi", &images).unwrap();
+        let message = build_message(&cfg, "subject", "<p>hi</p>", "hi", &images, &[]).unwrap();
         let formatted = String::from_utf8_lossy(&message.formatted()).to_string();
         assert!(formatted.contains("multipart/related"));
         assert!(formatted.contains("Content-ID: <argus-cpu>"));
@@ -187,9 +211,25 @@ mod tests {
     }
 
     #[test]
+    fn builds_mixed_message_with_html_attachment() {
+        let cfg = cfg();
+        let attachment = Attachment {
+            filename: "argus-daily-2026-12-01.html".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            data: b"<html>report</html>".to_vec(),
+        };
+        let message =
+            build_message(&cfg, "subject", "<p>hi</p>", "hi", &[], &[attachment]).unwrap();
+        let formatted = String::from_utf8_lossy(&message.formatted()).to_string();
+        assert!(formatted.contains("multipart/mixed"));
+        assert!(formatted.contains("argus-daily-2026-12-01.html"));
+        assert!(formatted.contains("text/html"));
+    }
+
+    #[test]
     fn builds_plain_alternative_without_images() {
         let cfg = cfg();
-        let message = build_message(&cfg, "subject", "<p>hi</p>", "hi", &[]).unwrap();
+        let message = build_message(&cfg, "subject", "<p>hi</p>", "hi", &[], &[]).unwrap();
         let formatted = String::from_utf8_lossy(&message.formatted()).to_string();
         assert!(formatted.contains("multipart/alternative"));
         assert!(!formatted.contains("multipart/related"));
@@ -205,7 +245,7 @@ mod tests {
             format!("<p>{}</p>", cfg.display_hostname()),
             String::new(),
         );
-        let message = build_message(&cfg, &subject, &html, "", &[]).unwrap();
+        let message = build_message(&cfg, &subject, &html, "", &[], &[]).unwrap();
         let formatted = String::from_utf8_lossy(&message.formatted()).to_string();
         assert!(formatted.contains("=?utf-8?"));
     }
@@ -214,6 +254,6 @@ mod tests {
     fn rejects_invalid_address() {
         let mut cfg = cfg();
         cfg.email.recipients = vec!["not-an-email".into()];
-        assert!(build_message(&cfg, "s", "h", "t", &[]).is_err());
+        assert!(build_message(&cfg, "s", "h", "t", &[], &[]).is_err());
     }
 }

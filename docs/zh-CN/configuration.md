@@ -49,7 +49,8 @@ sudo systemctl restart argus
 | `sample_sync_secs` | `300` | `batch` 模式下两次 fsync 的最大间隔，5-3600 秒。 |
 | `retention_days` | `30` | 原始采样保留天数，1-3650。 |
 | `max_size_mb` | `1024` | 数据目录配额；`0` 表示不限制。 |
-| `summary_retention_days` | `1825` | 每日汇总保留天数，30-36500。 |
+| `summary_retention_days` | `400` | 每日汇总保留天数，30-36500。 |
+| `auto_summary_retention` | `true` | 自动延长汇总保留期以覆盖最长启用报告。 |
 | `report_retention_days` | `90` | HTML 报告保留天数，1-3650。 |
 
 ### 采样落盘策略
@@ -63,6 +64,14 @@ sudo systemctl restart argus
   丢失更多数据。
 
 写入每日汇总前，Argus 会强制同步一次采样，保证汇总不会早于其原始数据落盘。
+
+### 关键数据保留
+
+原始采样是短期工作数据：每日汇总一旦生成，周报到年报都只需汇总即可重建。
+默认原始采样保留 30 天，每日汇总保留 400 天，约覆盖完整一年并留有余量。
+`auto_summary_retention = true` 会把汇总保留期自动提升到最长启用报告所需的历史
+（周报 30、月报 70、季报 130、半年报 220、年报 400 天）。容量清理不会删除
+该必要窗口内的每日汇总。
 
 ### `[storage.granularity]`
 
@@ -98,9 +107,11 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `mode` | `"full"` | `full` = 仅邮件完整 HTML；`link` = 上传 Kodo 并邮件发送预览 + 链接；`both` = 上传 Kodo 并邮件发送完整 HTML。 |
+| `mode` | `"full"` | `full` = 仅邮件完整 HTML；`link` = 预览 + Kodo 链接；`both` = Kodo 上传 + 完整邮件；`auto` = 小 HTML 发完整邮件，大 HTML 发 Kodo 链接。 |
+| `auto_max_html_kb` | `90` | auto 模式邮件 HTML 阈值，16-1024 KB。 |
 
-`link` 与 `both` 需要 `[kodo]` 凭据、bucket 与域名。旧配置没有 `[delivery]` 时，
+`link` 与 `both` 需要 `[kodo]` 凭据、bucket 与域名。`auto` 在配置了 Kodo 时使用
+Kodo；未配置或上传失败时，发送完整 HTML 邮件并附带自包含 HTML 报告。旧配置没有 `[delivery]` 时，
 仍按 `kodo.enabled` 与 `email.link_only_with_kodo` 推导。
 
 ## `[email]`
@@ -134,7 +145,7 @@ CPU、内存、负载、PSI、磁盘吞吐与网络速率始终使用基础节�
 | `key_prefix` | `"argus/reports/"` | 对象键前缀。 |
 | `timeout_secs` | `30` | 5-300 秒。 |
 
-仅当 `[delivery] mode` 为 `link` 或 `both` 时使用 Kodo。旧配置的
+`[delivery] mode` 为 `link`、`both` 或 `auto` 时使用 Kodo。旧配置的
 `kodo.enabled` 仍兼容。
 
 对象键格式：`<key_prefix><hostname>/<kind>/<period-key>.html`。

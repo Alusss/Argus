@@ -8,6 +8,24 @@ use crate::report::aggregate::ReportData;
 use crate::report::charts::Chart;
 use crate::report::html::{cid_for, render, render_link, render_text, Embed};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoPlan {
+    FullEmail,
+    LinkPreview,
+    FullEmailWithAttachment,
+}
+
+/// Decide auto delivery before attempting an upload.
+pub fn auto_plan(html_bytes: usize, max_html_kb: u64, kodo_ready: bool) -> AutoPlan {
+    if html_bytes <= max_html_kb.saturating_mul(1024) as usize {
+        AutoPlan::FullEmail
+    } else if kodo_ready {
+        AutoPlan::LinkPreview
+    } else {
+        AutoPlan::FullEmailWithAttachment
+    }
+}
+
 /// Build email content for a report. Link mode uses a compact preview when the
 /// upload succeeded; every other case sends the full HTML.
 pub struct PreparedEmail {
@@ -41,7 +59,9 @@ pub fn prepare_email(
         )
     };
     let text = render_text(data, cfg);
-    if cfg.delivery_mode() == DeliveryMode::Link {
+    if cfg.delivery_mode() == DeliveryMode::Link
+        || (cfg.delivery_mode() == DeliveryMode::Auto && hosted_url.is_some())
+    {
         if let Some(url) = hosted_url {
             return PreparedEmail {
                 subject,
@@ -166,6 +186,24 @@ mod tests {
         assert!(prepared.html.contains("cid:argus-cpu"));
         assert!(!prepared.html.contains("https://example.com/r.html"));
         assert_eq!(prepared.images.len(), 1);
+    }
+
+    #[test]
+    fn auto_plan_uses_size_and_kodo_availability() {
+        assert_eq!(auto_plan(90 * 1024, 90, true), AutoPlan::FullEmail);
+        assert_eq!(auto_plan(91 * 1024, 90, true), AutoPlan::LinkPreview);
+        assert_eq!(
+            auto_plan(91 * 1024, 90, false),
+            AutoPlan::FullEmailWithAttachment
+        );
+    }
+
+    #[test]
+    fn auto_mode_with_url_sends_preview() {
+        let mut cfg = Config::default();
+        cfg.delivery.mode = Some(DeliveryMode::Auto);
+        let prepared = prepare_email(&cfg, &data(), &[], Some("https://example.com/r.html"));
+        assert!(prepared.html.contains("https://example.com/r.html"));
     }
 
     #[test]

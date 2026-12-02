@@ -143,7 +143,7 @@ pub fn render(
 <title>{title}</title>
 </head>
 <body style="margin:0;padding:0;background:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;color:#0f172a;">
-<div style="max-width:980px;margin:0 auto;padding:24px 12px;">
+<div style="max-width:1240px;margin:0 auto;padding:24px 12px;">
 "#,
         lc = html_lang(lang),
         title = html_escape(&title)
@@ -400,12 +400,11 @@ pub fn render(
                 html,
                 r#"<div style="margin:0 0 18px 0;">
 <div style="font-size:13px;font-weight:600;color:#334155;margin:0 0 6px 0;">{title}</div>
-<img src="{src}" alt="{alt}" width="{pw}" style="width:100%;max-width:{pw}px;height:auto;display:block;border:1px solid #e2e8f0;border-radius:8px;">
+<img src="{src}" alt="{alt}" width="100%" style="width:100%;max-width:100%;height:auto;display:block;border:1px solid #e2e8f0;border-radius:8px;">
 </div>"#,
                 title = html_escape(&chart.title),
                 src = src,
                 alt = html_escape(&chart.title),
-                pw = chart.px_width,
             );
         }
         let _ = write!(html, "</div>");
@@ -1250,6 +1249,7 @@ mod tests {
         assert!(html.contains("web&lt;01&gt;"));
         assert!(html.contains("cid:argus-cpu"));
         assert!(html.contains("Analysis & alerts"));
+        assert!(html.contains("width=\"100%\""));
         assert!(html.contains("Disk usage"));
         let web = render(
             &d,

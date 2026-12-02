@@ -162,7 +162,7 @@ systemctl status argus
 | `[storage]` | 基础采样间隔、落盘策略、分组采集粒度、保留天数、容量上限 |
 | `[collect]` | 可选采集器、挂载点与网卡排除 |
 | `[network]` | 公网/内网带宽上限与网卡覆盖 |
-| `[delivery]` | 投递模式：full、link 或 both |
+| `[delivery]` | 投递模式：full、link、both 或 auto |
 | `[email]` | SMTP 凭据、发件人、收件人、失败回退策略 |
 | `[kodo]` | 七牛云 Kodo 凭据、存储空间、域名、对象前缀 |
 | `[alerts]` | 警告与严重阈值 |
@@ -189,6 +189,8 @@ systemctl status argus
 
 图表始终覆盖完整报告窗口。缺失的小时或日期会显示为空白，时报横轴会明确标出小时
 终点（例如 `07:00–08:00`），因此部分数据不会让图表看起来比报告周期更短。
+图表按 1200 px 渲染并以 100% 宽度显示，桌面端填满报告卡片，移动端自动缩放；
+配置的公网带宽在接近实际流量时以虚线参考线绘制。
 
 ### 报告语言
 
@@ -229,7 +231,7 @@ subject_prefix = "[Argus]"
 
 ```toml
 [delivery]
-mode = "link"          # full | link | both
+mode = "auto"          # full | link | both | auto
 
 [kodo]
 access_key = "..."
@@ -240,15 +242,18 @@ upload_host = "https://upload.qiniup.com"
 key_prefix = "argus/reports/"
 ```
 
-三种投递模式：
+四种投递模式：
 
 | 模式 | 行为 |
 |---|---|
 | `full` | 仅邮件发送完整 HTML，不上传 Kodo（默认）。 |
 | `link` | 完整 HTML 上传 Kodo，邮件发送摘要预览 + 查看链接。 |
 | `both` | 完整 HTML 上传 Kodo，同时邮件发送完整 HTML。 |
+| `auto` | HTML 体积小时直接发送完整邮件；体积大时发送 Kodo 链接。Kodo 未配置或上传失败时，发送完整 HTML 邮件，并附带自包含 HTML 报告作为附件。 |
 
-`link` 模式下，`email.fallback_to_full_email = true` 会在上传失败时改为发送完整报告；
+`auto` 以邮件正文 HTML（不含图片附件）对比 `[delivery] auto_max_html_kb`
+（默认 90 KB，低于常见的 100-102 KB 客户端截断阈值）。`link` 模式下，
+`email.fallback_to_full_email = true` 会在上传失败时改为发送完整报告；
 `both` 模式即使上传失败也仍发送完整邮件。上传的 HTML 以 data URI 内嵌图表，完全自包含。
 旧配置中的 `kodo.enabled` 与 `email.link_only_with_kodo` 仍兼容，新配置请使用
 `[delivery] mode`。
@@ -277,12 +282,15 @@ argus/reports/web-01/monthly/2026-11.html
 默认值：
 
 - 原始采样：30 天 **或** 1 GB，先到先清理。
-- 每日汇总：5 年（周报/月报/年报依赖）。
+- 每日汇总：默认 400 天，足够生成年报。若启用了更长周期报告，
+  `auto_summary_retention` 会自动延长到所需历史：周报 30、月报 70、
+  季报 130、半年报 220、年报 400 天。
 - 生成的 HTML 报告：90 天。
 - 日志：单文件 10 MB，保留 5 个备份。
 
 清理总是从最旧的数据开始。只有在每日汇总存在后才会删除对应原始采样，因此长期报告
-不会因原始数据过期而失效。设置 `storage.max_size_mb = 0` 可关闭容量上限。
+不会因原始数据过期而失效。容量清理不会删除启用报告所需历史窗口内的每日汇总。
+设置 `storage.max_size_mb = 0` 可关闭容量上限。
 
 ### 日志
 

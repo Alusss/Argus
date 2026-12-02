@@ -83,10 +83,16 @@ retention_days = 30
 # 建议：1024（1 GB）。范围：0 或 16-1048576。
 max_size_mb = 1024
 
-# 每日汇总保留天数，用于周报/月报/季报/半年报/年报等长期报告。
-# 每日汇总体积很小（约 3-6 KB/天）。
-# 建议：1825（5 年）。范围：30-36500。
-summary_retention_days = 1825
+# 每日汇总保留天数，这是长期报告依赖的关键数据。原始采样可以更早删除，
+# 因为仅凭每日汇总就能生成周报、月报、季报、半年报与年报。
+# 默认 400 天覆盖完整一年并留有余量；一年的汇总通常只有几 MB。
+# 对轻量自监控来说没必要保留多年。范围：30-36500。
+summary_retention_days = 400
+
+# 自动保证每日汇总至少覆盖最长启用报告所需的历史：
+# 周报 30 天、月报 70 天、季报 130 天、半年报 220 天、年报 400 天。
+# 建议：true。设为 false 表示接受长周期报告可能缺数据。
+auto_summary_retention = true
 
 # 已生成的 HTML 报告保留天数。
 # 建议：90。范围：1-3650。
@@ -162,8 +168,16 @@ private_interfaces = []
 # full = 仅邮件发送完整 HTML（默认，不依赖 Kodo）
 # link = 上传完整 HTML 到 Kodo，邮件发送摘要预览 + 查看链接
 # both = 上传完整 HTML 到 Kodo，同时邮件发送完整 HTML
-# 建议：默认 full；配置 Kodo 后建议 link。
+# auto = 智能模式：HTML 体积小时直接发送完整邮件；体积大时发送 Kodo 链接。
+#        若 Kodo 未配置或上传失败，则发送完整 HTML 邮件，并把自包含 HTML
+#        报告作为邮件附件一并发送。
+# 建议：配置 Kodo 后使用 auto，否则保持 full。
 mode = "full"
+
+# auto 模式下邮件正文 HTML 的体积阈值。Gmail 等客户端通常在 100-102 KB
+# 左右截断，90 KB 留出安全余量。
+# 建议：90。范围：16-1024（KB）。
+auto_max_html_kb = 90
 
 [email]
 # 是否启用邮件发送。关闭时报告仍会生成并保存在本地。
@@ -221,7 +235,7 @@ timeout_secs = 30
 fallback_to_full_email = true
 
 [kodo]
-# 七牛云 Kodo 凭证。仅在 [delivery] mode = "link" 或 "both" 时使用。
+# 七牛云 Kodo 凭证。在 [delivery] mode = "link"、"both" 或 "auto" 时使用。
 # 旧配置仍支持 kodo.enabled；新配置请使用 [delivery] mode。
 
 # 七牛云 API 凭证。

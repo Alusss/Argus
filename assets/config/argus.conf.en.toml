@@ -90,11 +90,18 @@ retention_days = 30
 # Suggested: 1024 (1 GB). Range: 0 or 16-1048576.
 max_size_mb = 1024
 
-# Days to keep daily summaries. Weekly/monthly/quarterly/semi-annual/annual
-# reports depend on them.
-# Daily summaries are small (about 3-6 KB per day).
-# Suggested: 1825 (5 years). Range: 30-36500.
-summary_retention_days = 1825
+# Days to keep daily summaries: the key long-term data. Raw samples can be
+# deleted much sooner because summaries alone are enough to build weekly,
+# monthly, quarterly, semi-annual and annual reports.
+# Default 400 covers a full year plus margin. A year of summaries is only a
+# few MB; keeping several years is possible but unnecessary for this
+# lightweight monitor. Range: 30-36500.
+summary_retention_days = 400
+
+# Automatically keep summaries at least as long as the longest enabled report
+# needs (weekly 30, monthly 70, quarterly 130, semi-annual 220, annual 400).
+# Suggested: true. Set false only if you accept that long reports may lack data.
+auto_summary_retention = true
 
 # Days to keep generated HTML reports.
 # Suggested: 90. Range: 1-3650.
@@ -172,8 +179,16 @@ private_interfaces = []
 # full = full HTML by email only (default; no Kodo required)
 # link = upload full HTML to Kodo and email a compact preview + link
 # both = upload full HTML to Kodo and also email the full HTML
-# Suggested: full by default; link after configuring Kodo.
+# auto = smart mode: small reports go as full HTML email; large reports use
+#        a Kodo link. If Kodo is unavailable or upload fails, Argus sends the
+#        full HTML email and attaches the self-contained HTML report.
+# Suggested: auto after configuring Kodo, otherwise full.
 mode = "full"
+
+# Auto mode threshold for the email HTML body. Gmail and several clients clip
+# messages around 100-102 KB, so 90 KB leaves headroom.
+# Suggested: 90. Range: 16-1024 (KB).
+auto_max_html_kb = 90
 
 [email]
 # Enable email delivery. When disabled, reports are still generated and kept
@@ -233,7 +248,7 @@ timeout_secs = 30
 fallback_to_full_email = true
 
 [kodo]
-# Qiniu Kodo credentials. Used only when [delivery] mode is link or both.
+# Qiniu Kodo credentials. Used when [delivery] mode is link, both, or auto.
 # Older configs may still use kodo.enabled; new configs should use
 # [delivery] mode instead.
 

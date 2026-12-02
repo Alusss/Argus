@@ -9,14 +9,15 @@ use plotters::style::register_font;
 use crate::config::Language;
 use crate::report::aggregate::ReportData;
 use crate::report::ReportKind;
-use crate::util::format_bytes;
+use crate::util::{format_bitrate, format_bytes};
 
 const FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
-const WIDTH: u32 = 960;
-const HEIGHT: u32 = 320;
-/// Hourly reports are generated 24x more often, so their charts stay smaller.
-const COMPACT_WIDTH: u32 = 720;
-const COMPACT_HEIGHT: u32 = 230;
+const WIDTH: u32 = 1200;
+const HEIGHT: u32 = 400;
+/// Hourly reports keep the same width so they fill the report card, but use a
+/// shorter canvas to stay compact and cheap to encode.
+const COMPACT_WIDTH: u32 = 1200;
+const COMPACT_HEIGHT: u32 = 300;
 const BG: RGBColor = RGBColor(255, 255, 255);
 const GRID: RGBColor = RGBColor(226, 232, 240);
 const TEXT: RGBColor = RGBColor(51, 65, 85);
@@ -66,6 +67,38 @@ fn t(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
     }
 }
 
+/// Round an axis maximum up to a readable 1/1.2/1.5/2/2.5/3/4/5/7.5/10 step.
+fn nice_ceil(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 1.0;
+    }
+    let exponent = value.log10().floor();
+    let base = 10f64.powf(exponent);
+    let normalized = value / base;
+    let nice = if normalized <= 1.0 {
+        1.0
+    } else if normalized <= 1.2 {
+        1.2
+    } else if normalized <= 1.5 {
+        1.5
+    } else if normalized <= 2.0 {
+        2.0
+    } else if normalized <= 2.5 {
+        2.5
+    } else if normalized <= 3.0 {
+        3.0
+    } else if normalized <= 4.0 {
+        4.0
+    } else if normalized <= 5.0 {
+        5.0
+    } else if normalized <= 7.5 {
+        7.5
+    } else {
+        10.0
+    };
+    nice * base
+}
+
 // Legend labels are rendered *inside* the PNG by the embedded DejaVuSans font,
 // which has no CJK glyphs. Non-ASCII legend text would render as tofu boxes in
 // Chinese reports. These series names are universal technical abbreviations,
@@ -110,6 +143,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
             ],
             Some(100.0),
             YFormat::Percent,
+            &[],
             (width, height),
         ) {
             charts.push(Chart {
@@ -129,6 +163,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
             ],
             Some(100.0),
             YFormat::Percent,
+            &[],
             (width, height),
         ) {
             charts.push(Chart {
@@ -140,35 +175,42 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
         }
 
         let rate_mode = matches!(data.kind, ReportKind::Hourly | ReportKind::Daily);
-        let (rx, tx, format, fixed_max, title) = if rate_mode {
+        let (rx, tx, format, fixed_max, guides, title) = if rate_mode {
             let rx: Vec<f64> = data.timeline.rx.iter().map(|v| v * 8.0).collect();
             let tx: Vec<f64> = data.timeline.tx.iter().map(|v| v * 8.0).collect();
-            let cap = cfg
-                .network
-                .public_cap_down_bps()
-                .unwrap_or(0.0)
-                .max(cfg.network.public_cap_up_bps().unwrap_or(0.0))
-                * 8.0;
+            let down_cap = cfg.network.public_cap_down_bps().map(|v| v * 8.0);
+            let up_cap = cfg.network.public_cap_up_bps().map(|v| v * 8.0);
             let actual = rx
                 .iter()
                 .chain(tx.iter())
                 .fold(0.0f64, |acc, value| acc.max(*value));
-            // Scale to the observed shape rather than always to the link cap:
-            // an idle link would otherwise draw a flat line at the bottom.
-            // Never zoom past the cap when it is known.
-            let scale = (actual * 1.15).max(1000.0);
-            let fixed_max = (cap > 0.0).then_some(if actual >= cap {
-                // Leave headroom for bursts above the purchased link so the
-                // line never touches (and visually clips at) the top edge.
-                scale
-            } else {
-                scale.min(cap)
-            });
+            let mut axis = nice_ceil((actual * 1.12).max(1000.0));
+            let cap_max = down_cap.unwrap_or(0.0).max(up_cap.unwrap_or(0.0));
+            // Only pull the cap into view when traffic is reasonably close to
+            // it. An idle 3 Mbps link should not flatten a 20 Kbps chart.
+            if cap_max > 0.0 && cap_max <= axis * 1.35 {
+                axis = axis.max(nice_ceil(cap_max * 1.05));
+            }
+            let mut guides = Vec::new();
+            match (down_cap, up_cap) {
+                (Some(down), Some(up)) if (down - up).abs() < 1.0 => {
+                    guides.push((down, format!("Cap {}", format_bitrate(down))));
+                }
+                (Some(down), Some(up)) => {
+                    guides.push((down, format!("RX cap {}", format_bitrate(down))));
+                    guides.push((up, format!("TX cap {}", format_bitrate(up))));
+                }
+                (Some(cap), None) | (None, Some(cap)) => {
+                    guides.push((cap, format!("Cap {}", format_bitrate(cap))));
+                }
+                (None, None) => {}
+            }
             (
                 rx,
                 tx,
                 YFormat::Bitrate,
-                fixed_max,
+                Some(axis),
+                guides,
                 t(lang, "Public network throughput", "公网网络吞吐"),
             )
         } else {
@@ -177,6 +219,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
                 data.timeline.tx.clone(),
                 YFormat::Bytes,
                 None,
+                Vec::new(),
                 t(lang, "Daily public traffic", "公网每日流量"),
             )
         };
@@ -186,6 +229,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
             &[(LEGEND_DOWNLOAD, rx, SKY), (LEGEND_UPLOAD, tx, PURPLE)],
             fixed_max,
             format,
+            &guides,
             (width, height),
         ) {
             charts.push(Chart {
@@ -203,6 +247,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
                 &[(LEGEND_LOAD, data.timeline.load.clone(), ORANGE)],
                 None,
                 YFormat::Number,
+                &[],
                 (width, height),
             ) {
                 charts.push(Chart {
@@ -226,6 +271,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
                     &[(LEGEND_TEMP, values, RED)],
                     None,
                     YFormat::Number,
+                    &[],
                     (width, height),
                 ) {
                     charts.push(Chart {
@@ -266,6 +312,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
             &[(LEGEND_DISK_PEAK, data.timeline.disk_max.clone(), ORANGE)],
             Some(100.0),
             YFormat::Percent,
+            &[],
             (width, height),
         ) {
             charts.push(Chart {
@@ -286,6 +333,7 @@ fn line_chart(
     series: &[(&str, Vec<f64>, RGBColor)],
     fixed_max: Option<f64>,
     format: YFormat,
+    guides: &[(f64, String)],
     size: (u32, u32),
 ) -> Result<Vec<u8>> {
     let (width, height) = size;
@@ -301,7 +349,7 @@ fn line_chart(
                 }
             }
         }
-        max = (max * 1.15).max(1.0);
+        max = nice_ceil((max * 1.15).max(1.0));
     }
     let n = labels.len();
     // A value represents a whole bucket. Extend the line to the exclusive end
@@ -342,7 +390,7 @@ fn line_chart(
 
         chart
             .configure_mesh()
-            .x_labels(boundaries.clamp(2, if width <= COMPACT_WIDTH { 7 } else { 13 }))
+            .x_labels(boundaries.clamp(2, if height <= COMPACT_HEIGHT { 7 } else { 13 }))
             .y_labels(5)
             .light_line_style(GRID)
             .axis_style(TEXT)
@@ -357,6 +405,17 @@ fn line_chart(
             })
             .y_label_formatter(&|y| format.format(*y))
             .draw()?;
+
+        for (value, _) in guides {
+            if *value <= max {
+                chart.draw_series(DashedLineSeries::new(
+                    vec![(0.0, *value), (x_max, *value)],
+                    8,
+                    5,
+                    RED.mix(0.55).stroke_width(1),
+                ))?;
+            }
+        }
 
         for (name, values, color) in series {
             // NaN marks a bucket with no data. Split the line into finite
@@ -390,6 +449,32 @@ fn line_chart(
                         PathElement::new(vec![(x, y), (x + 18, y)], color.stroke_width(3))
                     });
                 }
+            }
+        }
+
+        for (value, label) in guides {
+            let text = if *value <= max {
+                label.clone()
+            } else {
+                format!("{label} (above)")
+            };
+            let text_width = text.chars().count() as i32 * 6;
+            if *value <= max {
+                let (px, py) = chart.plotting_area().map_coordinate(&(x_max, *value));
+                let tx = (px - 8 - text_width).max(8);
+                let ty = if py > 20 { py - 14 } else { py + 4 };
+                root.draw(&Text::new(
+                    text,
+                    (tx, ty),
+                    ("sans-serif", 11).into_font().color(&RED),
+                ))?;
+            } else {
+                let tx = (width as i32 - 8 - text_width).max(8);
+                root.draw(&Text::new(
+                    text,
+                    (tx, 6),
+                    ("sans-serif", 11).into_font().color(&RED),
+                ))?;
             }
         }
     }
@@ -576,6 +661,14 @@ mod tests {
     }
 
     #[test]
+    fn axis_max_uses_readable_steps() {
+        assert_eq!(nice_ceil(0.0), 1.0);
+        assert_eq!(nice_ceil(95.37), 100.0);
+        assert!((nice_ceil(3.15) - 4.0).abs() < f64::EPSILON);
+        assert!((nice_ceil(6.9) - 7.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn chart_legends_stay_ascii_for_the_embedded_font() {
         for legend in [
             LEGEND_AVG,
@@ -615,6 +708,24 @@ mod tests {
     }
 
     #[test]
+    fn line_chart_draws_bandwidth_guide() {
+        ensure_font();
+        let labels = vec!["00:00".into(), "00:05".into()];
+        let series = vec![("RX", vec![1_000_000.0, 2_000_000.0], SKY)];
+        let png = line_chart(
+            &labels,
+            Some("00:10"),
+            &series,
+            Some(3_000_000.0),
+            YFormat::Bitrate,
+            &[(3_000_000.0, "Cap 3.00 Mbps".to_string())],
+            (COMPACT_WIDTH, COMPACT_HEIGHT),
+        )
+        .unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
     fn line_chart_handles_missing_buckets_and_endpoint() {
         ensure_font();
         let labels = vec!["00:00".into(), "00:05".into(), "00:10".into()];
@@ -625,6 +736,7 @@ mod tests {
             &series,
             Some(10.0),
             YFormat::Percent,
+            &[],
             (COMPACT_WIDTH, COMPACT_HEIGHT),
         )
         .unwrap();

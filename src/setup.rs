@@ -761,8 +761,10 @@ pub fn run(
     println!(
         "  {}: {}",
         tr(language, "Kodo", "七牛 Kodo"),
-        if cfg.delivery_mode().uses_kodo() {
-            tr(language, "enabled", "已启用")
+        if cfg.kodo_ready() {
+            tr(language, "configured", "已配置")
+        } else if cfg.delivery_mode() == crate::config::DeliveryMode::Auto {
+            tr(language, "auto fallback", "自动回退")
         } else {
             tr(language, "disabled", "未启用")
         }
@@ -875,10 +877,12 @@ pub fn check(config_path: &Path) -> Result<bool> {
         }
     }
     println!("[ OK ] delivery mode {}", cfg.delivery_mode().as_str());
-    if cfg.delivery_mode().uses_kodo() {
+    if cfg.kodo_ready() {
         // Bucket name and bound domain are private; do not print them in
         // check/status output. Report only that Kodo is configured.
         println!("[ OK ] Kodo configured");
+    } else if cfg.delivery_mode() == crate::config::DeliveryMode::Auto {
+        println!("[ OK ] auto delivery will use full email + attachment fallback");
     }
     for kind in crate::report::ReportKind::ALL {
         let schedule = cfg.report_schedule(kind);

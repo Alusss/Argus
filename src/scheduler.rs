@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::config::{Config, DeliveryMode};
-use crate::delivery::{email, kodo, prepare_email};
+use crate::delivery::{auto_plan, email, kodo, prepare_email, AutoPlan};
 use crate::report::aggregate;
 use crate::report::charts;
 use crate::report::html::{self, Embed};
@@ -17,6 +17,7 @@ use crate::report::{Period, ReportKind};
 use crate::sample::Sample;
 use crate::storage::{self, Store};
 use crate::summary::{summarize_day, summarize_window, DailySummary};
+use crate::util::sanitize_key_segment;
 
 /// Result of generating and delivering one report.
 #[derive(Debug, Clone)]
@@ -147,7 +148,31 @@ pub fn generate_report(
 
     let mut hosted_url = None;
     let mode = cfg.delivery_mode();
-    if mode.uses_kodo() {
+    let auto_plan = if mode == DeliveryMode::Auto {
+        let email_html = html::render(&data, &charts, Embed::Cid, cfg);
+        Some(auto_plan(
+            email_html.len(),
+            cfg.delivery.auto_max_html_kb,
+            cfg.kodo_ready(),
+        ))
+    } else {
+        None
+    };
+    let should_upload = match auto_plan {
+        Some(AutoPlan::LinkPreview) => true,
+        Some(_) => false,
+        None => mode.uses_kodo(),
+    };
+    let mut attach_html = matches!(auto_plan, Some(AutoPlan::FullEmailWithAttachment));
+    if mode == DeliveryMode::Auto && attach_html {
+        tracing::warn!(
+            kind = kind.config_name(),
+            period = %period.key,
+            kodo_ready = cfg.kodo_ready(),
+            "auto delivery is using full email with HTML attachment"
+        );
+    }
+    if should_upload {
         let key = kodo::object_key(cfg, &data);
         let version = now.timestamp();
         match kodo::upload(cfg, &key, web_html.as_bytes(), version) {
@@ -160,11 +185,27 @@ pub fn generate_report(
                     error = %err,
                     "Kodo upload failed"
                 );
-                if mode == DeliveryMode::Link && !cfg.email.fallback_to_full_email {
+                if auto_plan.is_some() {
+                    attach_html = true;
+                } else if mode == DeliveryMode::Link && !cfg.email.fallback_to_full_email {
                     return Err(err.context("Kodo upload failed and email fallback is disabled"));
                 }
             }
         }
+    }
+
+    let mut attachments = Vec::new();
+    if attach_html {
+        let filename = format!(
+            "argus-{}-{}.html",
+            sanitize_key_segment(kind.config_name()),
+            sanitize_key_segment(&period.key)
+        );
+        attachments.push(email::Attachment {
+            filename,
+            content_type: "text/html; charset=utf-8".to_string(),
+            data: web_html.clone().into_bytes(),
+        });
     }
 
     let mut emailed = false;
@@ -176,6 +217,7 @@ pub fn generate_report(
             &prepared.html,
             &prepared.text,
             &prepared.images,
+            &attachments,
         )
         .with_context(|| {
             format!(

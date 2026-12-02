@@ -96,8 +96,9 @@ Argus 不会用 0 填充缺失数据。
 ### 磁盘占用持续增长
 
 查看 `argus status`。配额统计原始采样、汇总、报告与轮转日志。回收顺序是
-旧时报 → 其他旧报告 → 旧原始采样 → 旧汇总。可降低
-`storage.report_retention_days` 或 `storage.max_size_mb`。
+旧时报 → 其他旧报告 → 旧原始采样 → 旧汇总；启用报告所需历史窗口内的每日汇总
+不会被容量清理删除。可降低 `storage.report_retention_days` 或
+`storage.max_size_mb`。
 
 ### 报告语言不符合预期
 

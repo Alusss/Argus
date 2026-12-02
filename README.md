@@ -172,7 +172,7 @@ The main sections are:
 | `[storage]` | Base sampling interval, sync policy, granularity, retention, quota |
 | `[collect]` | Optional collectors and mount/interface exclusions |
 | `[network]` | Public/private bandwidth caps and interface overrides |
-| `[delivery]` | Delivery mode: full, link, or both |
+| `[delivery]` | Delivery mode: full, link, both, or auto |
 | `[email]` | SMTP credentials, sender, recipients, fallback policy |
 | `[kodo]` | Qiniu Kodo credentials, bucket, domain, key prefix |
 | `[alerts]` | Warning and critical thresholds |
@@ -202,6 +202,9 @@ per-sample fsync or `"never"` to rely on kernel writeback.
 Charts always span the full reporting window. Missing hours or days are drawn as
 gaps, and hourly charts label the exact end of the hour (for example
 `07:00–08:00`), so partial data cannot make a chart look shorter than the period.
+Charts render at 1200 px and are displayed at 100% width, filling the report
+card on desktop and scaling cleanly on mobile. Configured public bandwidth is
+drawn as a dashed reference line when it is close to the observed traffic.
 
 ### Report language
 
@@ -243,7 +246,7 @@ subject_prefix = "[Argus]"
 
 ```toml
 [delivery]
-mode = "link"          # full | link | both
+mode = "auto"          # full | link | both | auto
 
 [kodo]
 access_key = "..."
@@ -261,10 +264,14 @@ Delivery modes:
 | `full` | Full HTML email; no Kodo upload. Default. |
 | `link` | Upload full HTML to Kodo; email a compact preview + link. |
 | `both` | Upload full HTML to Kodo and email the full HTML. |
+| `auto` | Small email HTML goes as a full email; larger HTML uses a Kodo link. If Kodo is unavailable or upload fails, send full HTML plus the self-contained HTML report as an attachment. |
 
-In `link` mode, `email.fallback_to_full_email = true` sends the full report if
-the upload fails. In `both` mode the full email is still sent when the upload
-fails. Uploaded HTML embeds charts as data URIs and is fully self-contained.
+`auto` measures the email HTML body (without image attachments) against
+`[delivery] auto_max_html_kb`, default 90 KB, which stays below the common
+100-102 KB client clipping limit. In `link` mode,
+`email.fallback_to_full_email = true` sends the full report if the upload
+fails. In `both` mode the full email is still sent when the upload fails.
+Uploaded HTML embeds charts as data URIs and is fully self-contained.
 Older configs using `kodo.enabled` and `email.link_only_with_kodo` keep working;
 new configs should use `[delivery] mode`.
 
@@ -292,13 +299,17 @@ Default data directory: `/var/lib/argus`.
 Defaults:
 
 - Raw samples: 30 days **or** 1 GB, whichever is reached first.
-- Daily summaries: 5 years (needed by weekly/monthly/annual reports).
+- Daily summaries: 400 days by default (enough for an annual report). If a
+  longer report is enabled, `auto_summary_retention` automatically extends
+  this to the required history: weekly 30, monthly 70, quarterly 130,
+  semi-annual 220, annual 400 days.
 - Generated HTML reports: 90 days.
 - Logs: 10 MB per file, 5 backups.
 
 Cleanup always runs oldest-first. Raw samples are deleted only after a daily
 summary exists, so long-term reports keep working after raw data expires.
-Set `storage.max_size_mb = 0` to disable the size quota.
+Quota cleanup never removes summaries inside the window required by enabled
+reports. Set `storage.max_size_mb = 0` to disable the size quota.
 
 ### Logging
 

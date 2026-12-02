@@ -52,7 +52,8 @@ Rotated files are stored in `<data_dir>/logs`.
 | `sample_sync_secs` | `300` | Maximum fsync interval in `batch` mode, 5-3600 seconds. |
 | `retention_days` | `30` | Raw sample retention, 1-3650 days. |
 | `max_size_mb` | `1024` | Data directory quota; `0` disables the limit. |
-| `summary_retention_days` | `1825` | Daily summary retention, 30-36500 days. |
+| `summary_retention_days` | `400` | Daily summary retention, 30-36500 days. |
+| `auto_summary_retention` | `true` | Extend summary retention to cover the longest enabled report. |
 | `report_retention_days` | `90` | Generated HTML report retention, 1-3650 days. |
 
 ### Sample durability
@@ -69,6 +70,16 @@ Rotated files are stored in `<data_dir>/logs`.
 
 Before a daily summary is committed, Argus forces a sample sync so a summary can
 never outlive the samples it was built from.
+
+### Key-data retention
+
+Raw samples are short-lived working data: once a daily summary exists, the
+summary is enough to build weekly through annual reports. The default keeps raw
+samples for 30 days and daily summaries for 400 days, roughly a full year plus
+margin. `auto_summary_retention = true` raises the summary retention to the
+longest enabled report requirement (weekly 30, monthly 70, quarterly 130,
+semi-annual 220, annual 400 days). Capacity cleanup will not delete summaries
+inside that required window.
 
 ### `[storage.granularity]`
 
@@ -125,9 +136,12 @@ with a private IP plus an elastic public IP, list the interface explicitly under
 
 | Key | Default | Notes |
 |---|---|---|
-| `mode` | `"full"` | `full` = full HTML email only; `link` = upload to Kodo and email a preview + link; `both` = upload to Kodo and email full HTML. |
+| `mode` | `"full"` | `full` = full HTML email only; `link` = preview + Kodo link; `both` = Kodo upload + full email; `auto` = full email for small HTML, Kodo link for large HTML. |
+| `auto_max_html_kb` | `90` | Auto-mode email HTML threshold, 16-1024 KB. |
 
-`link` and `both` require `[kodo]` credentials, bucket and domain. Older configs
+`link` and `both` require `[kodo]` credentials, bucket and domain. `auto` uses
+Kodo when configured; if it is missing or an upload fails, Argus sends the full
+HTML email and attaches the self-contained HTML report. Older configs
 without `[delivery]` keep their behavior via `kodo.enabled` and
 `email.link_only_with_kodo`.
 
@@ -163,7 +177,7 @@ required.
 | `key_prefix` | `"argus/reports/"` | Object key prefix. |
 | `timeout_secs` | `30` | 5-300 seconds. |
 
-Kodo is used only when `[delivery] mode` is `link` or `both`. The legacy
+Kodo is used when `[delivery] mode` is `link`, `both`, or `auto`. The legacy
 `kodo.enabled` key is still accepted for older configs.
 
 Uploaded objects use `<key_prefix><hostname>/<kind>/<period-key>.html`.

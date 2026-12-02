@@ -67,6 +67,9 @@ pub enum DeliveryMode {
     Link,
     /// Upload full HTML to Kodo and also email the full HTML.
     Both,
+    /// Small reports go by full HTML email; large reports use a Kodo link.
+    /// If Kodo is unavailable, send full HTML plus the report as an attachment.
+    Auto,
 }
 
 impl DeliveryMode {
@@ -75,6 +78,7 @@ impl DeliveryMode {
             DeliveryMode::Full => "full",
             DeliveryMode::Link => "link",
             DeliveryMode::Both => "both",
+            DeliveryMode::Auto => "auto",
         }
     }
 
@@ -86,20 +90,43 @@ impl DeliveryMode {
             (DeliveryMode::Link, Language::Zh) => "预览 + Kodo 链接",
             (DeliveryMode::Both, Language::En) => "full HTML + Kodo upload",
             (DeliveryMode::Both, Language::Zh) => "完整 HTML + Kodo 上传",
+            (DeliveryMode::Auto, Language::En) => "auto: full email or Kodo link",
+            (DeliveryMode::Auto, Language::Zh) => "自动：完整邮件或 Kodo 链接",
         }
     }
 
     pub fn uses_kodo(self) -> bool {
-        !matches!(self, DeliveryMode::Full)
+        matches!(
+            self,
+            DeliveryMode::Link | DeliveryMode::Both | DeliveryMode::Auto
+        )
+    }
+
+    /// Link and Both cannot work without complete Kodo credentials. Auto can:
+    /// it falls back to a full email with an HTML attachment.
+    pub fn requires_kodo(self) -> bool {
+        matches!(self, DeliveryMode::Link | DeliveryMode::Both)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeliveryConfig {
     /// `None` keeps compatibility with older configs that only had
     /// `kodo.enabled` and `email.link_only_with_kodo`.
     pub mode: Option<DeliveryMode>,
+    /// In auto mode, email HTML up to this size; larger reports use Kodo.
+    /// 90 KB leaves headroom below the common 100-102 KB client clipping limit.
+    pub auto_max_html_kb: u64,
+}
+
+impl Default for DeliveryConfig {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            auto_max_html_kb: 90,
+        }
+    }
 }
 
 /// SMTP connection security.
@@ -232,6 +259,9 @@ pub struct StorageConfig {
     pub retention_days: u64,
     pub max_size_mb: u64,
     pub summary_retention_days: u64,
+    /// Automatically keep daily summaries long enough for the longest enabled
+    /// report, even when summary_retention_days is lower.
+    pub auto_summary_retention: bool,
     pub report_retention_days: u64,
     pub granularity: GranularityConfig,
 }
@@ -279,6 +309,39 @@ impl StorageConfig {
     }
 }
 
+impl StorageConfig {
+    /// Minimum daily-summary history required by the enabled report kinds.
+    /// Extra days leave room for late catch-up and calendar boundaries.
+    pub fn required_summary_days(reports: &ReportsConfig) -> u64 {
+        let mut days = 30u64;
+        let mut need = |enabled: bool, required: u64| {
+            if enabled {
+                days = days.max(required);
+            }
+        };
+        need(reports.hourly.enabled, 2);
+        need(reports.daily.enabled, 2);
+        need(reports.weekly.enabled, 30);
+        need(reports.semimonthly.enabled, 45);
+        need(reports.monthly.enabled, 70);
+        need(reports.quarterly.enabled, 130);
+        need(reports.semiannual.enabled, 220);
+        need(reports.annual.enabled, 400);
+        days
+    }
+
+    /// Effective key-data retention. With auto mode on, it is never shorter
+    /// than the longest enabled report needs.
+    pub fn effective_summary_retention_days(&self, reports: &ReportsConfig) -> u64 {
+        if self.auto_summary_retention {
+            self.summary_retention_days
+                .max(Self::required_summary_days(reports))
+        } else {
+            self.summary_retention_days
+        }
+    }
+}
+
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
@@ -287,7 +350,8 @@ impl Default for StorageConfig {
             sample_sync_secs: 300,
             retention_days: 30,
             max_size_mb: 1024,
-            summary_retention_days: 1825,
+            summary_retention_days: 400,
+            auto_summary_retention: true,
             report_retention_days: 90,
             granularity: GranularityConfig::default(),
         }
@@ -667,6 +731,22 @@ impl Config {
         }
     }
 
+    pub fn required_summary_days(&self) -> u64 {
+        StorageConfig::required_summary_days(&self.reports)
+    }
+
+    pub fn effective_summary_retention_days(&self) -> u64 {
+        self.storage.effective_summary_retention_days(&self.reports)
+    }
+
+    /// True when all fields needed for an upload are present.
+    pub fn kodo_ready(&self) -> bool {
+        !self.kodo.access_key.trim().is_empty()
+            && !self.kodo.secret_key.trim().is_empty()
+            && !self.kodo.bucket.trim().is_empty()
+            && !self.kodo.domain.trim().is_empty()
+    }
+
     /// Effective report delivery mode.
     ///
     /// New configs set `[delivery] mode` explicitly. Older configs without
@@ -873,7 +953,13 @@ impl Config {
                 bail!("email.smtp_password is set while smtp_security = \"none\"; refusing to send credentials over an unencrypted connection");
             }
         }
-        if self.delivery_mode().uses_kodo() {
+        if !(16..=1024).contains(&self.delivery.auto_max_html_kb) {
+            bail!("delivery.auto_max_html_kb must be between 16 and 1024");
+        }
+        let delivery_mode = self.delivery_mode();
+        if delivery_mode.requires_kodo()
+            || (delivery_mode == DeliveryMode::Auto && self.kodo_ready())
+        {
             if self.kodo.access_key.trim().is_empty()
                 || self.kodo.secret_key.trim().is_empty()
                 || self.kodo.bucket.trim().is_empty()
@@ -967,7 +1053,13 @@ impl Config {
             self.storage.max_size_mb,
             if self.email.enabled { "on" } else { "off" },
             self.delivery_mode().as_str(),
-            if self.delivery_mode().uses_kodo() { "on" } else { "off" },
+            if self.kodo_ready() {
+                "on"
+            } else if self.delivery_mode().uses_kodo() {
+                "fallback"
+            } else {
+                "off"
+            },
         )
     }
 }
@@ -1242,6 +1334,9 @@ mod tests {
         assert!(zh.general.language.is_none());
         assert_eq!(en.delivery.mode, Some(DeliveryMode::Full));
         assert_eq!(zh.delivery.mode, Some(DeliveryMode::Full));
+        assert_eq!(en.delivery.auto_max_html_kb, 90);
+        assert_eq!(en.storage.summary_retention_days, 400);
+        assert!(en.storage.auto_summary_retention);
         assert!(TEMPLATE_EN.contains("Configuration file"));
         assert!(TEMPLATE_ZH.contains("配置文件"));
         assert!(!en.email.enabled);
@@ -1314,6 +1409,37 @@ mod tests {
         assert!(invalid.validate().is_err());
         invalid.storage.sample_sync_secs = 3601;
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn auto_delivery_is_valid_without_kodo_credentials() {
+        let mut cfg = Config::default();
+        cfg.delivery.mode = Some(DeliveryMode::Auto);
+        cfg.delivery.auto_max_html_kb = 90;
+        assert_eq!(cfg.delivery_mode(), DeliveryMode::Auto);
+        assert_eq!(cfg.delivery_mode().as_str(), "auto");
+        assert!(cfg.validate().is_ok());
+
+        cfg.delivery.auto_max_html_kb = 8;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn summary_retention_covers_enabled_reports() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.storage.summary_retention_days, 400);
+        assert_eq!(cfg.required_summary_days(), 70); // monthly is on by default
+        assert_eq!(cfg.effective_summary_retention_days(), 400);
+
+        cfg.storage.summary_retention_days = 60;
+        assert_eq!(cfg.effective_summary_retention_days(), 70);
+
+        cfg.reports.annual.enabled = true;
+        assert_eq!(cfg.required_summary_days(), 400);
+        assert_eq!(cfg.effective_summary_retention_days(), 400);
+
+        cfg.storage.auto_summary_retention = false;
+        assert_eq!(cfg.effective_summary_retention_days(), 60);
     }
 
     #[test]

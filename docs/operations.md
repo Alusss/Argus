@@ -106,8 +106,9 @@ period predates installation). Argus does not invent zero values.
 
 Check `argus status`. The quota counts samples, summaries, reports and rotated
 logs. Old hourly reports are removed first, then other reports, then samples and
-summaries. Lower `storage.report_retention_days` or `storage.max_size_mb` if
-needed.
+summaries. Summaries inside the window required by enabled reports are protected
+from quota cleanup. Lower `storage.report_retention_days` or
+`storage.max_size_mb` if needed.
 
 ### Unexpected report language
 

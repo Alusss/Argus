@@ -86,7 +86,9 @@ them.
      profile).
 4. `aggregate` merges metrics, peaks, alerts, mounts, interfaces and traffic.
 5. `charts` renders compact PNGs. Hourly reports use three charts
-   (CPU, memory, network) at 720×230; other reports use the full set at 960×320.
+   (CPU, memory, network) at 1200×300; other reports use the full set at
+   1200×400. HTML displays them at 100% width so desktop and mobile clients
+   fill the available card without a fixed-width blank strip.
    Every chart spans the whole window: 12 five-minute buckets for hourly,
    24 hourly points for daily, and one point per day for longer periods.
    Missing buckets are drawn as gaps, never compressed away.
@@ -97,6 +99,8 @@ them.
    - `full`: email the full HTML, no upload.
    - `link`: upload the HTML to Kodo, then email a compact preview + link.
    - `both`: upload the HTML to Kodo and email the full HTML.
+   - `auto`: full email for small HTML, Kodo link for large HTML; on a missing
+     or failed upload, send full HTML plus the self-contained HTML attachment.
    A failed upload in `link` mode falls back to the full email when
    `email.fallback_to_full_email = true`.
 9. Delivery success is recorded in `state.json`. Failures retry with exponential
