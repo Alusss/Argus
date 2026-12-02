@@ -87,6 +87,9 @@ them.
 4. `aggregate` merges metrics, peaks, alerts, mounts, interfaces and traffic.
 5. `charts` renders compact PNGs. Hourly reports use three charts
    (CPU, memory, network) at 720×230; other reports use the full set at 960×320.
+   Every chart spans the whole window: 12 five-minute buckets for hourly,
+   24 hourly points for daily, and one point per day for longer periods.
+   Missing buckets are drawn as gaps, never compressed away.
 6. `html` renders a self-contained document. Email attachments use CID images;
    the hosted copy embeds data URIs.
 7. The report is stored under `reports/<kind>/<key>.html`.

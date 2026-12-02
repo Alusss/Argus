@@ -113,6 +113,7 @@ pub fn send(
         recipients = cfg.email.recipients.len(),
         subject = %subject,
         images = images.len(),
+        html_bytes = html.len(),
         "report email sent"
     );
     Ok(())

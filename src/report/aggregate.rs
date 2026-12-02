@@ -39,6 +39,10 @@ pub struct DailyPoint {
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
     pub labels: Vec<String>,
+    /// Label for the exclusive end boundary of the last bucket (for example
+    /// 08:00 for a 07:00-08:00 hourly window). Charts plot each value as a
+    /// full bucket and use this for the final x-axis tick.
+    pub end_label: Option<String>,
     pub cpu_avg: Vec<f64>,
     pub cpu_max: Vec<f64>,
     pub mem_avg: Vec<f64>,
@@ -587,7 +591,7 @@ pub fn build(
     let timeline = match kind {
         ReportKind::Daily => build_daily_timeline(&days),
         ReportKind::Hourly => Timeline::default(),
-        _ => build_period_timeline(&daily_points),
+        _ => build_period_timeline(&period, &daily_points),
     };
 
     let last_day = days.iter().rev().find(|d| d.samples > 0);
@@ -719,7 +723,7 @@ impl BucketAcc {
 
     fn avg(sum: f64, count: u32) -> f64 {
         if count == 0 {
-            0.0
+            f64::NAN
         } else {
             sum / count as f64
         }
@@ -757,11 +761,19 @@ fn hourly_timeline(cfg: &Config, period: &Period, samples: &[Sample]) -> Timelin
         timeline
             .cpu_avg
             .push(BucketAcc::avg(bucket.cpu_sum, bucket.samples));
-        timeline.cpu_max.push(bucket.cpu_max);
+        timeline.cpu_max.push(if bucket.samples == 0 {
+            f64::NAN
+        } else {
+            bucket.cpu_max
+        });
         timeline
             .mem_avg
             .push(BucketAcc::avg(bucket.mem_sum, bucket.samples));
-        timeline.mem_max.push(bucket.mem_max);
+        timeline.mem_max.push(if bucket.samples == 0 {
+            f64::NAN
+        } else {
+            bucket.mem_max
+        });
         timeline
             .load
             .push(BucketAcc::avg(bucket.load_sum, bucket.samples));
@@ -771,7 +783,11 @@ fn hourly_timeline(cfg: &Config, period: &Period, samples: &[Sample]) -> Timelin
         timeline
             .tx
             .push(BucketAcc::avg(bucket.tx_sum, bucket.samples));
-        timeline.disk_max.push(bucket.disk_max);
+        timeline.disk_max.push(if bucket.samples == 0 {
+            f64::NAN
+        } else {
+            bucket.disk_max
+        });
         timeline
             .temp
             .push(BucketAcc::avg_opt(bucket.temp_sum, bucket.temp_samples));
@@ -782,6 +798,8 @@ fn hourly_timeline(cfg: &Config, period: &Period, samples: &[Sample]) -> Timelin
             .procs
             .push(BucketAcc::avg_opt(bucket.proc_sum, bucket.proc_samples));
     }
+    timeline.end_label = DateTime::<Utc>::from_timestamp(end, 0)
+        .map(|dt| dt.with_timezone(&tz).format("%H:%M").to_string());
     timeline
 }
 
@@ -791,42 +809,66 @@ fn build_daily_timeline(days: &[DailySummary]) -> Timeline {
     if !hourly.iter().any(|p| p.cpu.is_some()) {
         return t;
     }
+    // Keep all 24 hours so missing data appears as a gap, not as a chart that
+    // silently starts at the first collected hour.
     for point in &hourly {
-        if point.cpu.is_none() {
-            continue;
-        }
         t.labels.push(format!("{:02}:00", point.hour));
-        t.cpu_avg.push(point.cpu.unwrap_or(0.0));
-        t.cpu_max.push(point.cpu.unwrap_or(0.0));
-        t.mem_avg.push(point.mem.unwrap_or(0.0));
-        t.mem_max.push(point.mem.unwrap_or(0.0));
-        t.load.push(point.load.unwrap_or(0.0));
-        t.rx.push(point.public_rx.unwrap_or(0.0));
-        t.tx.push(point.public_tx.unwrap_or(0.0));
-        t.disk_max.push(0.0);
+        let value = |v: Option<f64>| v.unwrap_or(f64::NAN);
+        t.cpu_avg.push(value(point.cpu));
+        t.cpu_max.push(value(point.cpu_max.or(point.cpu)));
+        t.mem_avg.push(value(point.mem));
+        t.mem_max.push(value(point.mem_max.or(point.mem)));
+        t.load.push(value(point.load));
+        t.rx.push(value(point.public_rx));
+        t.tx.push(value(point.public_tx));
+        t.disk_max.push(f64::NAN);
         t.temp.push(point.temp);
         t.tcp.push(point.tcp);
         t.procs.push(point.procs);
     }
+    t.end_label = Some("24:00".to_string());
     t
 }
 
-fn build_period_timeline(daily: &[DailyPoint]) -> Timeline {
+fn build_period_timeline(period: &Period, daily: &[DailyPoint]) -> Timeline {
     let mut t = Timeline::default();
-    for point in daily {
-        t.labels.push(point.label.clone());
-        t.cpu_avg.push(point.cpu_avg);
-        t.cpu_max.push(point.cpu_max);
-        t.mem_avg.push(point.mem_avg);
-        t.mem_max.push(point.mem_max);
-        t.load.push(point.load_avg);
-        t.rx.push(point.public_rx_total as f64);
-        t.tx.push(point.public_tx_total as f64);
-        t.disk_max.push(point.disk_max);
-        t.temp.push(point.temp_avg);
+    if daily.is_empty() {
+        return t;
+    }
+    let by_date: std::collections::BTreeMap<NaiveDate, &DailyPoint> =
+        daily.iter().map(|point| (point.date, point)).collect();
+    let mut cursor = period.start;
+    while cursor < period.end {
+        t.labels.push(cursor.format("%m-%d").to_string());
+        if let Some(point) = by_date.get(&cursor) {
+            t.cpu_avg.push(point.cpu_avg);
+            t.cpu_max.push(point.cpu_max);
+            t.mem_avg.push(point.mem_avg);
+            t.mem_max.push(point.mem_max);
+            t.load.push(point.load_avg);
+            t.rx.push(point.public_rx_total as f64);
+            t.tx.push(point.public_tx_total as f64);
+            t.disk_max.push(point.disk_max);
+            t.temp.push(point.temp_avg);
+        } else {
+            t.cpu_avg.push(f64::NAN);
+            t.cpu_max.push(f64::NAN);
+            t.mem_avg.push(f64::NAN);
+            t.mem_max.push(f64::NAN);
+            t.load.push(f64::NAN);
+            t.rx.push(f64::NAN);
+            t.tx.push(f64::NAN);
+            t.disk_max.push(f64::NAN);
+            t.temp.push(None);
+        }
         t.tcp.push(None);
         t.procs.push(None);
+        let Some(next) = cursor.succ_opt() else {
+            break;
+        };
+        cursor = next;
     }
+    t.end_label = Some(period.end.format("%m-%d").to_string());
     t
 }
 
@@ -1044,11 +1086,43 @@ mod tests {
         day.hourly = vec![HourlyPoint {
             hour: 3,
             cpu: Some(10.0),
+            cpu_max: Some(25.0),
             ..Default::default()
         }];
         let t = build_daily_timeline(&[day]);
-        assert_eq!(t.labels, vec!["03:00"]);
-        assert_eq!(t.cpu_avg, vec![10.0]);
+        assert_eq!(t.labels.len(), 24);
+        assert_eq!(t.labels[3], "03:00");
+        assert_eq!(t.cpu_avg[3], 10.0);
+        assert_eq!(t.cpu_max[3], 25.0);
+        assert!(t.cpu_avg[0].is_nan());
+        assert_eq!(t.end_label.as_deref(), Some("24:00"));
+    }
+
+    #[test]
+    fn period_timeline_covers_the_full_period_and_leaves_gaps() {
+        let p = Period {
+            kind: ReportKind::Weekly,
+            key: "2026-W49".into(),
+            start: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+            end: NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(),
+            label: "Week 49".into(),
+            window: None,
+        };
+        let point = DailyPoint {
+            date: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            label: "12-01".into(),
+            cpu_avg: 10.0,
+            cpu_max: 20.0,
+            ..Default::default()
+        };
+        let t = build_period_timeline(&p, &[point]);
+        assert_eq!(t.labels.len(), 7);
+        assert_eq!(t.labels.first().map(String::as_str), Some("11-30"));
+        assert_eq!(t.labels.last().map(String::as_str), Some("12-06"));
+        assert_eq!(t.end_label.as_deref(), Some("12-07"));
+        assert!(t.cpu_avg[0].is_nan());
+        assert_eq!(t.cpu_avg[1], 10.0);
+        assert!(t.cpu_avg[6].is_nan());
     }
 
     #[test]
@@ -1082,6 +1156,7 @@ mod tests {
         assert_eq!(timeline.cpu_avg[0], 2.0);
         assert_eq!(timeline.cpu_avg[1], 5.0);
         assert_eq!(timeline.cpu_avg[11], 59.0);
+        assert_eq!(timeline.end_label.as_deref(), Some("09:00"));
     }
 
     #[test]

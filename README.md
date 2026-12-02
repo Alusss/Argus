@@ -199,6 +199,10 @@ Raw samples default to `sample_sync = "batch"`, which fsyncs at most every
 power-loss window for much lower write amplification; set `"always"` for
 per-sample fsync or `"never"` to rely on kernel writeback.
 
+Charts always span the full reporting window. Missing hours or days are drawn as
+gaps, and hourly charts label the exact end of the hour (for example
+`07:00–08:00`), so partial data cannot make a chart look shorter than the period.
+
 ### Report language
 
 `general.language` is commented out by default. When it is absent, Argus checks

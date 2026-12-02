@@ -142,6 +142,10 @@ fn every_report_kind_renders_html_and_lands_on_disk() {
                 3,
                 "hourly report should have three compact charts"
             );
+            assert!(
+                html.contains("5-minute buckets"),
+                "hourly report should state the 12-bucket window"
+            );
         } else {
             assert!(
                 html.contains("System information"),

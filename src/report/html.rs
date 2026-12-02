@@ -302,18 +302,31 @@ pub fn render(
         let _ = write!(
             html,
             r#"<div style="{MUTED}margin-top:8px;">{}</div>"#,
-            if data.daily.len() > 45 {
+            if data.data_days < data.expected_days {
+                match lang {
+                    Language::En => format!(
+                        "Data available for {} of {} days; missing days appear as gaps in the charts.",
+                        data.data_days, data.expected_days
+                    ),
+                    Language::Zh => format!(
+                        "共 {} 天中有 {} 天有数据；缺失日期在图表中显示为空白。",
+                        data.expected_days, data.data_days
+                    ),
+                }
+            } else if data.daily.len() > 45 {
                 t(
                     lang,
                     "Long periods are grouped by month; peaks are the maximum over the month.",
                     "长周期按月汇总；峰值为该月内的最大值。",
                 )
+                .to_string()
             } else {
                 t(
                     lang,
                     "Daily values are averaged over each day's samples.",
                     "每日数值为该日采样的平均值。",
                 )
+                .to_string()
             }
         );
         let _ = write!(html, "</div>");
@@ -325,6 +338,55 @@ pub fn render(
             html,
             r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
             t(lang, "Trends", "趋势图")
+        );
+        let tz = data
+            .timezone
+            .parse::<chrono_tz::Tz>()
+            .unwrap_or(chrono_tz::Tz::UTC);
+        let scope = match data.kind {
+            ReportKind::Hourly => match lang {
+                Language::En => format!(
+                    "Window {} · {} × 5-minute buckets · coverage {:.1}%",
+                    data.period.label,
+                    data.timeline.labels.len(),
+                    data.coverage_pct
+                ),
+                Language::Zh => format!(
+                    "窗口 {} · {} 个 5 分钟桶 · 覆盖率 {:.1}%",
+                    data.period.label,
+                    data.timeline.labels.len(),
+                    data.coverage_pct
+                ),
+            },
+            ReportKind::Daily => match lang {
+                Language::En => format!(
+                    "Window {} · hourly profile · coverage {:.1}%",
+                    data.period.range_text(&tz),
+                    data.coverage_pct
+                ),
+                Language::Zh => format!(
+                    "窗口 {} · 小时画像 · 覆盖率 {:.1}%",
+                    data.period.range_text(&tz),
+                    data.coverage_pct
+                ),
+            },
+            _ => match lang {
+                Language::En => format!(
+                    "Window {} · daily values · coverage {:.1}%",
+                    data.period.range_text(&tz),
+                    data.coverage_pct
+                ),
+                Language::Zh => format!(
+                    "窗口 {} · 逐日数值 · 覆盖率 {:.1}%",
+                    data.period.range_text(&tz),
+                    data.coverage_pct
+                ),
+            },
+        };
+        let _ = write!(
+            html,
+            r#"<div style="{MUTED}margin:-6px 0 14px 0;">{}</div>"#,
+            scope
         );
         for chart in charts {
             let src = match embed {
@@ -705,11 +767,11 @@ pub fn render(
             t(lang, "Alert thresholds", "告警阈值")
         );
         let alert_rows = vec![
-            alert_row(lang, "CPU", &data.alerts.cpu),
-            alert_row(lang, "Memory", &data.alerts.memory),
-            alert_row(lang, "Disk", &data.alerts.disk),
-            alert_row(lang, "Bandwidth", &data.alerts.bandwidth),
-            alert_row(lang, "Temperature", &data.alerts.temperature),
+            alert_row(lang, "CPU", &data.alerts.cpu, "%"),
+            alert_row(lang, "Memory", &data.alerts.memory, "%"),
+            alert_row(lang, "Disk", &data.alerts.disk, "%"),
+            alert_row(lang, "Bandwidth", &data.alerts.bandwidth, "%"),
+            alert_row(lang, "Temperature", &data.alerts.temperature, "°C"),
         ];
         let _ = write!(
             html,
@@ -898,13 +960,18 @@ fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-fn alert_row(lang: Language, name: &str, metric: &crate::summary::AlertMetric) -> Vec<String> {
+fn alert_row(
+    lang: Language,
+    name: &str,
+    metric: &crate::summary::AlertMetric,
+    unit: &str,
+) -> Vec<String> {
     vec![
         name.to_string(),
         format_duration(metric.warn_secs as f64),
         format_duration(metric.critical_secs as f64),
         if metric.peak_ts.is_some() {
-            format!("{:.1}", metric.peak)
+            format!("{:.1}{unit}", metric.peak)
         } else {
             t(lang, "n/a", "无").to_string()
         },
@@ -1098,6 +1165,7 @@ mod tests {
             generated_at: chrono::Utc::now().with_timezone(&tz),
             language: Language::En,
             timeline: Timeline {
+                end_label: None,
                 labels: vec!["00:00".into()],
                 cpu_avg: vec![10.0],
                 cpu_max: vec![20.0],

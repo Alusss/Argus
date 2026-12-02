@@ -77,6 +77,7 @@ const LEGEND_LOAD: &str = "Load (1m)";
 const LEGEND_TEMP: &str = "Temperature";
 const LEGEND_DOWNLOAD: &str = "Download (RX)";
 const LEGEND_UPLOAD: &str = "Upload (TX)";
+const LEGEND_DISK_PEAK: &str = "Disk peak";
 
 fn ensure_font() {
     // plotters keeps a process-wide font table. Registering from several test
@@ -102,6 +103,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
     if !data.timeline.is_empty() {
         if let Ok(png) = line_chart(
             &data.timeline.labels,
+            data.timeline.end_label.as_deref(),
             &[
                 (LEGEND_AVG, data.timeline.cpu_avg.clone(), BLUE),
                 (LEGEND_PEAK, data.timeline.cpu_max.clone(), AMBER),
@@ -120,6 +122,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
 
         if let Ok(png) = line_chart(
             &data.timeline.labels,
+            data.timeline.end_label.as_deref(),
             &[
                 (LEGEND_AVG, data.timeline.mem_avg.clone(), GREEN),
                 (LEGEND_PEAK, data.timeline.mem_max.clone(), AMBER),
@@ -154,7 +157,13 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
             // an idle link would otherwise draw a flat line at the bottom.
             // Never zoom past the cap when it is known.
             let scale = (actual * 1.15).max(1000.0);
-            let fixed_max = (cap > 0.0).then_some(scale.min(cap).max(actual));
+            let fixed_max = (cap > 0.0).then_some(if actual >= cap {
+                // Leave headroom for bursts above the purchased link so the
+                // line never touches (and visually clips at) the top edge.
+                scale
+            } else {
+                scale.min(cap)
+            });
             (
                 rx,
                 tx,
@@ -173,6 +182,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
         };
         if let Ok(png) = line_chart(
             &data.timeline.labels,
+            data.timeline.end_label.as_deref(),
             &[(LEGEND_DOWNLOAD, rx, SKY), (LEGEND_UPLOAD, tx, PURPLE)],
             fixed_max,
             format,
@@ -189,6 +199,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
         if !compact {
             if let Ok(png) = line_chart(
                 &data.timeline.labels,
+                data.timeline.end_label.as_deref(),
                 &[(LEGEND_LOAD, data.timeline.load.clone(), ORANGE)],
                 None,
                 YFormat::Number,
@@ -207,10 +218,11 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
                     .timeline
                     .temp
                     .iter()
-                    .map(|v| v.unwrap_or(0.0))
+                    .map(|v| v.unwrap_or(f64::NAN))
                     .collect();
                 if let Ok(png) = line_chart(
                     &data.timeline.labels,
+                    data.timeline.end_label.as_deref(),
                     &[(LEGEND_TEMP, values, RED)],
                     None,
                     YFormat::Number,
@@ -250,11 +262,8 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
     {
         if let Ok(png) = line_chart(
             &data.timeline.labels,
-            &[(
-                t(lang, "Peak disk usage", "磁盘峰值"),
-                data.timeline.disk_max.clone(),
-                ORANGE,
-            )],
+            data.timeline.end_label.as_deref(),
+            &[(LEGEND_DISK_PEAK, data.timeline.disk_max.clone(), ORANGE)],
             Some(100.0),
             YFormat::Percent,
             (width, height),
@@ -273,6 +282,7 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
 
 fn line_chart(
     labels: &[String],
+    end_label: Option<&str>,
     series: &[(&str, Vec<f64>, RGBColor)],
     fixed_max: Option<f64>,
     format: YFormat,
@@ -294,7 +304,15 @@ fn line_chart(
         max = (max * 1.15).max(1.0);
     }
     let n = labels.len();
-    let x_max = (n.saturating_sub(1)).max(1) as f64;
+    // A value represents a whole bucket. Extend the line to the exclusive end
+    // boundary so 12 five-minute buckets span 60 minutes, not 55.
+    let has_end = end_label.is_some();
+    let x_max = if has_end {
+        n as f64
+    } else {
+        (n.saturating_sub(1)).max(1) as f64
+    };
+    let boundaries = if has_end { n + 1 } else { n };
 
     let mut buf = vec![0u8; (width * height * 3) as usize];
     {
@@ -315,7 +333,7 @@ fn line_chart(
         }
         let mut chart = ChartBuilder::on(&root)
             .margin_left(12)
-            .margin_right(12)
+            .margin_right(24)
             .margin_top(32)
             .margin_bottom(6)
             .x_label_area_size(34)
@@ -324,30 +342,55 @@ fn line_chart(
 
         chart
             .configure_mesh()
-            .x_labels(n.clamp(2, 8))
+            .x_labels(boundaries.clamp(2, if width <= COMPACT_WIDTH { 7 } else { 13 }))
             .y_labels(5)
             .light_line_style(GRID)
             .axis_style(TEXT)
             .label_style(("sans-serif", 12).into_font().color(&MUTED))
             .x_label_formatter(&|x| {
-                let idx = (x.round() as usize).min(n.saturating_sub(1));
-                labels.get(idx).cloned().unwrap_or_default()
+                let idx = x.round() as usize;
+                if idx >= n {
+                    end_label.unwrap_or_default().to_string()
+                } else {
+                    labels.get(idx).cloned().unwrap_or_default()
+                }
             })
             .y_label_formatter(&|y| format.format(*y))
             .draw()?;
 
         for (name, values, color) in series {
-            let points: Vec<(f64, f64)> = values
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (i as f64, if v.is_finite() { *v } else { 0.0 }))
-                .collect();
-            chart
-                .draw_series(LineSeries::new(points, color.stroke_width(2)))?
-                .label(*name)
-                .legend(|(x, y)| {
-                    PathElement::new(vec![(x, y), (x + 18, y)], color.stroke_width(3))
-                });
+            // NaN marks a bucket with no data. Split the line into finite
+            // segments instead of drawing a fake drop to zero or bridging a
+            // gap, so the x-axis still spans the full period.
+            let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
+            let mut current: Vec<(f64, f64)> = Vec::new();
+            for (i, value) in values.iter().enumerate() {
+                if value.is_finite() {
+                    current.push((i as f64, *value));
+                } else if !current.is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                }
+            }
+            if !current.is_empty() {
+                segments.push(current);
+            }
+            if has_end {
+                if let Some(last) = segments.last_mut() {
+                    if let Some((x, y)) = last.last().copied() {
+                        if (x - (n.saturating_sub(1)) as f64).abs() < f64::EPSILON {
+                            last.push((n as f64, y));
+                        }
+                    }
+                }
+            }
+            for (index, segment) in segments.into_iter().enumerate() {
+                let series = chart.draw_series(LineSeries::new(segment, color.stroke_width(2)))?;
+                if index == 0 {
+                    series.label(*name).legend(|(x, y)| {
+                        PathElement::new(vec![(x, y), (x + 18, y)], color.stroke_width(3))
+                    });
+                }
+            }
         }
     }
     encode_png(width, height, &buf)
@@ -367,10 +410,19 @@ fn disk_chart(data: &ReportData) -> Result<Vec<u8>> {
 
         for (i, mount) in data.mounts.iter().enumerate() {
             let y = 20 + i as i32 * row_height;
-            let mut label = mount.mount.clone();
+            // The embedded DejaVuSans font has no CJK glyphs. Fall back to
+            // the (ASCII) device name when a mount path is non-ASCII so the
+            // chart never renders tofu boxes.
+            let mut label = if mount.mount.is_ascii() {
+                mount.mount.clone()
+            } else if !mount.device.is_empty() && mount.device.is_ascii() {
+                mount.device.clone()
+            } else {
+                format!("mount {}", i + 1)
+            };
             if label.chars().count() > 30 {
                 label = format!(
-                    "…{}",
+                    "...{}",
                     label
                         .chars()
                         .rev()
@@ -470,6 +522,7 @@ mod tests {
             generated_at: chrono::Utc::now().with_timezone(&tz),
             language: Language::En,
             timeline: Timeline {
+                end_label: None,
                 labels: vec!["00:00".into(), "01:00".into(), "02:00".into()],
                 cpu_avg: vec![10.0, 20.0, 30.0],
                 cpu_max: vec![15.0, 25.0, 35.0],
@@ -523,6 +576,21 @@ mod tests {
     }
 
     #[test]
+    fn chart_legends_stay_ascii_for_the_embedded_font() {
+        for legend in [
+            LEGEND_AVG,
+            LEGEND_PEAK,
+            LEGEND_LOAD,
+            LEGEND_TEMP,
+            LEGEND_DOWNLOAD,
+            LEGEND_UPLOAD,
+            LEGEND_DISK_PEAK,
+        ] {
+            assert!(legend.is_ascii(), "non-ASCII legend: {legend}");
+        }
+    }
+
+    #[test]
     fn renders_charts_as_png() {
         let charts = render_all(&data(), &crate::config::Config::default());
         assert!(charts.len() >= 4);
@@ -544,6 +612,23 @@ mod tests {
             let height = u32::from_be_bytes(chart.png[20..24].try_into().unwrap());
             assert_eq!((width, height), (COMPACT_WIDTH, COMPACT_HEIGHT));
         }
+    }
+
+    #[test]
+    fn line_chart_handles_missing_buckets_and_endpoint() {
+        ensure_font();
+        let labels = vec!["00:00".into(), "00:05".into(), "00:10".into()];
+        let series = vec![("Average", vec![1.0, f64::NAN, 3.0], BLUE)];
+        let png = line_chart(
+            &labels,
+            Some("00:15"),
+            &series,
+            Some(10.0),
+            YFormat::Percent,
+            (COMPACT_WIDTH, COMPACT_HEIGHT),
+        )
+        .unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
     }
 
     #[test]

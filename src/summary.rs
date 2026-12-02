@@ -190,8 +190,12 @@ pub struct Peaks {
 pub struct HourlyPoint {
     pub hour: u8,
     pub cpu: Option<f64>,
+    #[serde(default)]
+    pub cpu_max: Option<f64>,
     pub iowait: Option<f64>,
     pub mem: Option<f64>,
+    #[serde(default)]
+    pub mem_max: Option<f64>,
     pub load: Option<f64>,
     pub public_rx: Option<f64>,
     pub public_tx: Option<f64>,
@@ -325,11 +329,20 @@ impl HourAccumulator {
                 Some(s.avg)
             }
         };
+        let max = |acc: &mut Accumulator| -> Option<f64> {
+            if acc.values.is_empty() {
+                None
+            } else {
+                Some(acc.summary().max)
+            }
+        };
         HourlyPoint {
             hour,
             cpu: one(&mut self.cpu),
+            cpu_max: max(&mut self.cpu),
             iowait: one(&mut self.iowait),
             mem: one(&mut self.mem),
+            mem_max: max(&mut self.mem),
             load: one(&mut self.load),
             public_rx: one(&mut self.public_rx),
             public_tx: one(&mut self.public_tx),
@@ -1017,6 +1030,8 @@ pub fn local_date(ts: i64, tz: &chrono_tz::Tz) -> NaiveDate {
 pub fn hourly_profile(days: &[DailySummary]) -> Vec<HourlyPoint> {
     let mut acc: Vec<(u32, HashMap<&'static str, f64>)> =
         (0..24).map(|_| (0, HashMap::new())).collect();
+    let mut cpu_max: [Option<f64>; 24] = [None; 24];
+    let mut mem_max: [Option<f64>; 24] = [None; 24];
     for day in days {
         for point in &day.hourly {
             let idx = (point.hour as usize).min(23);
@@ -1029,6 +1044,12 @@ pub fn hourly_profile(days: &[DailySummary]) -> Vec<HourlyPoint> {
             add("cpu", point.cpu);
             add("iowait", point.iowait);
             add("mem", point.mem);
+            if let Some(value) = point.cpu_max.or(point.cpu) {
+                cpu_max[idx] = Some(cpu_max[idx].map_or(value, |old| old.max(value)));
+            }
+            if let Some(value) = point.mem_max.or(point.mem) {
+                mem_max[idx] = Some(mem_max[idx].map_or(value, |old| old.max(value)));
+            }
             add("load", point.load);
             add("public_rx", point.public_rx);
             add("public_tx", point.public_tx);
@@ -1057,8 +1078,10 @@ pub fn hourly_profile(days: &[DailySummary]) -> Vec<HourlyPoint> {
             HourlyPoint {
                 hour: hour as u8,
                 cpu: avg("cpu"),
+                cpu_max: cpu_max[hour],
                 iowait: avg("iowait"),
                 mem: avg("mem"),
+                mem_max: mem_max[hour],
                 load: avg("load"),
                 public_rx: avg("public_rx"),
                 public_tx: avg("public_tx"),
