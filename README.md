@@ -25,6 +25,9 @@ Project documentation: [architecture](docs/architecture.md) ·
 - **Production metrics.** Per-core CPU peaks, PSI stall time, memory
   available/cache/dirty details, inode usage, disk utilization/latency, and
   network errors/drops, alongside CPU, memory, disk and traffic.
+- **CDT-aware uplink quota.** Optional monthly public-uplink accounting with
+  free-quota progress, configurable 60/80/90/100% warnings and install-time
+  mainland/overseas region detection.
 - **Eight report periods.** Hourly, daily, weekly, semi-monthly, monthly,
   quarterly, semi-annual and annual reports, each independently scheduled.
 - **Email first, smart delivery.** Full HTML email with inline charts. Optional
@@ -62,6 +65,13 @@ sudo bash /tmp/argus-install.sh
 The installer asks for the language first, then whether to configure email now.
 If you skip email, the daemon still runs and stores reports under
 `/var/lib/argus/reports`; configure the `[email]` section later in `/etc/argus.conf`.
+
+During installation Argus silently attempts to detect the server's public IP and
+region (ipinfo.io, Cloudflare trace and ident.me, with short timeouts). If the
+lookup identifies a region, it fills the location metadata and the CDT free
+uplink quota (20 GB mainland China, 200 GB overseas including Hong Kong, Macao
+and Taiwan). The lookup never blocks or fails the installation; if it is
+inconclusive those fields stay empty for manual configuration.
 
 Non-interactive examples:
 
@@ -138,11 +148,12 @@ Each report contains:
 - Period-aware layout: compact hourly reports, a 24-hour profile for daily
   reports, and a daily/monthly overview table for weekly and longer periods.
 - PNG charts rendered with pure-Rust `plotters`: CPU and memory average/peak,
-  load, temperature, public network throughput, per-mount disk usage, and a
-  disk-usage trend for weekly and longer reports.
+  load, temperature, public network throughput, per-mount disk usage, a
+  disk-usage trend for weekly and longer reports, and a period-granularity
+  uplink traffic chart when `[uplink] enabled = true`.
 - Tables: system information, per-core CPU peak, CPU breakdown, memory detail,
-  PSI, disk usage/inodes, disk utilization/latency, network errors/drops and
-  alert thresholds.
+  PSI, disk usage/inodes, disk utilization/latency, network errors/drops,
+  monthly uplink quota status and alert thresholds.
 - A plain-text alternative for email clients that reject HTML.
 
 | Report | Period covered | Default |
@@ -180,6 +191,7 @@ The main sections are:
 | `[storage]` | Base sampling interval, sync policy, granularity, retention, quota |
 | `[collect]` | Optional collectors and mount/interface exclusions |
 | `[network]` | Public/private bandwidth caps and interface overrides |
+| `[uplink]` | Monthly public uplink accounting, free quota and location metadata |
 | `[delivery]` | Delivery mode: full, link, both, or auto |
 | `[email]` | SMTP credentials, sender, recipients, fallback policy |
 | `[kodo]` | Qiniu Kodo credentials, bucket, domain, key prefix |
@@ -228,6 +240,31 @@ Validate and apply changes:
 argus check
 sudo systemctl restart argus
 ```
+
+### Uplink quota (Aliyun CDT)
+
+The monthly uplink feature is **disabled by default**. Enable it only when you
+want CDT-style free-traffic accounting:
+
+```toml
+[uplink]
+enabled = true
+alert_enabled = true
+free_quota_gb = 20.0          # mainland China; overseas commonly 200.0
+warning_thresholds = [60, 80, 90, 100]
+```
+
+- Reports show the uplink in the report period, month-to-date from the first day
+  of the cutoff calendar month, remaining quota and a quota progress bar.
+- A fourth chart (hourly/daily) or additional chart (longer periods) shows
+  period uplink by 5-minute, hourly, daily, weekly or monthly buckets.
+- `alert_enabled` is effective only when `enabled = true`; quota warnings also
+  require `free_quota_gb > 0`.
+- Location fields (`public_ip`, `country`, `region`, `city`, `location_source`)
+  are written by `argus geo detect --write` or by the installer and appear in
+  the report's system information only when present.
+- Limits are decimal GB (10^9 bytes), matching cloud billing. The monthly total
+  starts at local midnight on the first day of the cutoff month.
 
 ### Email
 
@@ -359,6 +396,7 @@ argus summary [--all]         Build daily summaries
 argus report --kind daily     Generate a report now
 argus test-email [--to ADDR]  Send a test email
 argus status [--json]         Show storage, schedules and deliveries
+argus geo detect [--write]    Detect public IP/region and optionally write config
 argus version                 Print version
 ```
 

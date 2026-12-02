@@ -28,6 +28,8 @@ fn setup() -> (tempfile::TempDir, Config, Store) {
     cfg.storage.sample_interval_secs = 10;
     cfg.email.enabled = false;
     cfg.kodo.enabled = false;
+    cfg.uplink.enabled = true;
+    cfg.uplink.free_quota_gb = 20.0;
     let store = Store::new(&cfg).unwrap();
     (dir, cfg, store)
 }
@@ -139,8 +141,8 @@ fn every_report_kind_renders_html_and_lands_on_disk() {
             );
             assert_eq!(
                 html.matches("data:image/png").count(),
-                3,
-                "hourly report should have three compact charts"
+                4,
+                "hourly report should have four compact charts"
             );
             assert!(
                 html.contains("5-minute buckets"),

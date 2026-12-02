@@ -11,6 +11,7 @@ use crate::summary::{
     IfaceSummary, LoadSummary, MemDetail, MetricSummary, MountSummary, Peaks, PressureSummary,
     TrafficSummary,
 };
+use crate::uplink::UplinkReport;
 use crate::util::{format_bitrate, format_bytes};
 
 #[derive(Debug, Clone, Default)]
@@ -101,6 +102,7 @@ pub struct ReportData {
     pub daily: Vec<DailyPoint>,
     pub pressure: Option<PressureSummary>,
     pub mem_detail: MemDetail,
+    pub uplink: Option<UplinkReport>,
 }
 
 impl ReportData {
@@ -657,6 +659,7 @@ pub fn build(
         daily: daily_points,
         pressure: pressure.finish(),
         mem_detail: mem_detail.finish(),
+        uplink: None,
     }
 }
 

@@ -132,6 +132,29 @@ An interface cannot be listed in both public and private overrides. On cloud VMs
 with a private IP plus an elastic public IP, list the interface explicitly under
 `public_interfaces`.
 
+## `[uplink]`
+
+Monthly public-uplink accounting for Aliyun CDT-style free traffic. The feature
+is disabled by default; the installer still runs a silent, best-effort location
+lookup and fills the quota only when it can identify the region.
+
+| Key | Default | Notes |
+|---|---|---|
+| `enabled` | `false` | Master switch for accounting, charts and alerts. |
+| `alert_enabled` | `false` | Quota warnings; effective only when `enabled = true` and `free_quota_gb > 0`. |
+| `free_quota_gb` | `0.0` | Decimal GB (10^9 bytes). Installer fills 20 for mainland China, 200 overseas. |
+| `warning_thresholds` | `[60, 80, 90, 100]` | Percent-of-quota thresholds; duplicates ignored, values sorted. |
+| `public_ip` | `""` | Written by `argus geo detect --write`; shown in reports when present. |
+| `country` | `""` | ISO country code from the location lookup. |
+| `region` | `""` | Region/state from the lookup. |
+| `city` | `""` | City from the lookup. |
+| `location_source` | `""` | Source service name. |
+
+The monthly total starts at local midnight on the first day of the month that
+contains the report cutoff. Reports show the period total, month-to-date total,
+remaining quota, utilization and configured thresholds. See
+[operations](operations.md#uplink-quota) for manual detection.
+
 ## `[delivery]`
 
 | Key | Default | Notes |

@@ -163,6 +163,31 @@ private_downlink_mbps = 0
 public_interfaces = []
 private_interfaces = []
 
+[uplink]
+# 公网上行流量月度统计，面向阿里云 CDT 这类按流量计费的免费额度场景。
+# 默认关闭；需要时再开启。enabled = false 时完全不统计、不绘图、不预警。
+enabled = false
+
+# 流量预警。仅在 enabled = true、alert_enabled = true 且 free_quota_gb > 0
+# 时生效。默认关闭；开启统计后按需一并开启。
+alert_enabled = false
+
+# 每月免费上行流量额度，单位十进制 GB（10^9 字节）。0 表示未配置。
+# 安装程序会根据机房位置尽力自动填入：中国大陆 20，海外（含港澳台）200；
+# 也可以在这里手动覆盖。
+free_quota_gb = 0.0
+
+# 占免费额度的百分比预警阈值。支持多个值；重复值会被忽略并自动排序。
+warning_thresholds = [60, 80, 90, 100]
+
+# 由 `argus geo detect --write` 写入的机房位置信息。
+# 留空则报告中不显示这些行。安装程序会静默尝试获取，失败不会阻断安装。
+public_ip = ""
+country = ""
+region = ""
+city = ""
+location_source = ""
+
 [delivery]
 # 报告投递模式：
 # full = 仅邮件发送完整 HTML（默认，不依赖 Kodo）

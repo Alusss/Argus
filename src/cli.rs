@@ -67,6 +67,16 @@ impl From<LangArg> for Language {
     }
 }
 
+#[derive(Debug, Clone, Subcommand)]
+pub enum GeoCommand {
+    /// Detect this server's public IP and region (best effort)
+    Detect {
+        /// Write detected location and free quota into the configuration
+        #[arg(long)]
+        write: bool,
+    },
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "argus",
@@ -164,6 +174,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Detect public IP and region for uplink quota setup
+    Geo {
+        #[command(subcommand)]
+        command: GeoCommand,
+    },
     /// Print version information
     Version,
 }
@@ -209,6 +224,7 @@ pub fn main() -> Result<()> {
         } => run_report(&cli.config, kind.into(), date, hour, period, no_email),
         Command::TestEmail { to } => run_test_email(&cli.config, to),
         Command::Status { json } => run_status(&cli.config, json),
+        Command::Geo { command } => run_geo(&cli.config, command),
         Command::Version => {
             println!("argus {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -384,6 +400,44 @@ fn format_ts(ts: i64, tz: &chrono_tz::Tz) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+fn run_geo(config_path: &Path, command: GeoCommand) -> Result<()> {
+    match command {
+        GeoCommand::Detect { write } => {
+            let Some(info) = crate::geo::detect() else {
+                println!("No reliable location detected; configuration unchanged.");
+                return Ok(());
+            };
+            if write {
+                let cfg = Config::load(config_path)?;
+                let mut updates: Vec<(&str, &str)> = Vec::new();
+                for (key, value) in [
+                    ("uplink.public_ip", info.public_ip.as_str()),
+                    ("uplink.country", info.country.as_str()),
+                    ("uplink.region", info.region.as_str()),
+                    ("uplink.city", info.city.as_str()),
+                    ("uplink.location_source", info.source.as_str()),
+                ] {
+                    if !value.is_empty() {
+                        updates.push((key, value));
+                    }
+                }
+                let quota_text;
+                if cfg.uplink.free_quota_gb <= 0.0 {
+                    if let Some(quota) = info.free_quota_gb() {
+                        quota_text = format!("{quota:.1}");
+                        updates.push(("uplink.free_quota_gb", quota_text.as_str()));
+                    }
+                }
+                if !updates.is_empty() {
+                    config::set_config_values(config_path, &updates)?;
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        }
+    }
+    Ok(())
+}
+
 fn run_status(config_path: &Path, json: bool) -> Result<()> {
     let (cfg, store) = load_store(config_path)?;
     let tz = cfg.tz()?;
@@ -462,6 +516,10 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
             "email_enabled": cfg.email.enabled,
             "delivery_mode": cfg.delivery_mode().as_str(),
             "kodo_enabled": cfg.kodo_ready(),
+            "uplink_enabled": cfg.uplink.enabled,
+            "uplink_alert_enabled": cfg.uplink.enabled && cfg.uplink.alert_enabled,
+            "uplink_free_quota_gb": cfg.uplink.free_quota_gb,
+            "uplink_warning_thresholds": cfg.uplink.sorted_thresholds(),
             "installed_at": state.installed_at.map(|ts| format_ts(ts, &tz)),
             "schedules": schedules_json,
             "sent": sent,
@@ -556,6 +614,21 @@ fn run_status(config_path: &Path, json: bool) -> Result<()> {
         }
     );
     println!("Delivery:   {}", cfg.delivery_mode().label(cfg.language()));
+    println!(
+        "Uplink:     {}",
+        if !cfg.uplink.enabled {
+            "disabled".to_string()
+        } else {
+            format!(
+                "enabled, free quota {}",
+                if cfg.uplink.quota_bytes() > 0 {
+                    crate::util::format_si_bytes(cfg.uplink.quota_bytes() as f64)
+                } else {
+                    "not configured".to_string()
+                }
+            )
+        }
+    );
     println!(
         "Kodo:       {}",
         if cfg.kodo_ready() {

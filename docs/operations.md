@@ -110,6 +110,23 @@ summaries. Summaries inside the window required by enabled reports are protected
 from quota cleanup. Lower `storage.report_retention_days` or
 `storage.max_size_mb` if needed.
 
+### Uplink quota
+
+Uplink accounting is off by default. To use Aliyun CDT free-traffic warnings:
+
+```bash
+argus geo detect                    # inspect detection without writing
+sudo argus geo detect --write       # write location and quota if detected
+sudo systemctl restart argus
+```
+
+Edit `[uplink]` in `/etc/argus.conf` to set `enabled = true`,
+`alert_enabled = true` and `free_quota_gb` when the automatic lookup is
+inconclusive. The installer performs the same lookup silently with short
+timeouts and never fails the installation. Decimal GB is used, matching cloud
+billing. If the lookup is inconclusive, clear the location fields rather than
+leaving partial data.
+
 ### Unexpected report language
 
 `argus status` shows whether the language came from config or system locale.

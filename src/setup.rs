@@ -877,6 +877,19 @@ pub fn check(config_path: &Path) -> Result<bool> {
         }
     }
     println!("[ OK ] delivery mode {}", cfg.delivery_mode().as_str());
+    println!(
+        "[ OK ] uplink {} (free quota {})",
+        if cfg.uplink.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        if cfg.uplink.quota_bytes() > 0 {
+            format!("{:.1} GB", cfg.uplink.free_quota_gb)
+        } else {
+            "not configured".to_string()
+        }
+    );
     if cfg.kodo_ready() {
         // Bucket name and bound domain are private; do not print them in
         // check/status output. Report only that Kodo is configured.

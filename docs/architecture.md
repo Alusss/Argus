@@ -48,6 +48,17 @@ false throughput spike. Daily totals use cumulative counter deltas between
 samples (falling back to the rate on the first sample or a reset), which keeps
 traffic exact across daemon restarts and scheduler gaps.
 
+## Uplink quota
+
+When `[uplink] enabled` is true, the report pipeline sums `public.tx_total` from
+daily summaries for the cutoff calendar month. The current partial day is
+summarized from raw samples up to the report cutoff, so hourly/daily reports are
+exact before the next daily summary exists. The chart is built from the report
+period at 5-minute (hourly), hourly (daily), daily (weekly/monthly), weekly
+(quarterly) or monthly (semi-annual/annual) granularity. The result is attached
+to the report as a separate model so the collector and scheduler stay
+independent.
+
 ## Storage layout
 
 ```
@@ -85,9 +96,9 @@ them.
    - Daily and longer: daily summaries (daily additionally uses the 24-hour
      profile).
 4. `aggregate` merges metrics, peaks, alerts, mounts, interfaces and traffic.
-5. `charts` renders compact PNGs. Hourly reports use three charts
-   (CPU, memory, network) at 1200×300; other reports use the full set at
-   1200×400. HTML displays them at 100% width so desktop and mobile clients
+5. `charts` renders compact PNGs. Hourly reports use four compact charts
+   (CPU, memory, network, uplink) at 1200×300; other reports use the full set
+   at 1200×400. The uplink chart is present only when `[uplink] enabled` is true. HTML displays them at 100% width so desktop and mobile clients
    fill the available card without a fixed-width blank strip.
    Every chart spans the whole window: 12 five-minute buckets for hourly,
    24 hourly points for daily, and one point per day for longer periods.

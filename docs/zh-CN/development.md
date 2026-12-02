@@ -38,6 +38,8 @@ cargo test -- --nocapture
 | `src/summary.rs` | 样本到汇总、小时画像、告警 |
 | `src/storage.rs` | 每日文件、汇总、报告、状态、保留与配额 |
 | `src/report/` | 周期、聚合、图表、HTML、分析 |
+| `src/uplink.rs` | 月度上行统计、额度阈值与图表序列 |
+| `src/geo.rs` | 安装期公网 IP/位置尽力检测 |
 | `src/delivery/` | SMTP 与七牛 Kodo |
 | `src/scheduler.rs` | 到期判断、重试、汇总刷新、清理 |
 | `src/setup.rs` | 交互式配置向导 |

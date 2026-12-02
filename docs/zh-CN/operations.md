@@ -100,6 +100,21 @@ Argus 不会用 0 填充缺失数据。
 不会被容量清理删除。可降低 `storage.report_retention_days` 或
 `storage.max_size_mb`。
 
+### 上行流量额度
+
+上行统计默认关闭。需要使用阿里云 CDT 免费流量预警时：
+
+```bash
+argus geo detect                    # 只检测，不写配置
+sudo argus geo detect --write       # 检测成功时写入位置与额度
+sudo systemctl restart argus
+```
+
+如果自动识别失败，编辑 `/etc/argus.conf` 的 `[uplink]`，设置
+`enabled = true`、`alert_enabled = true` 与 `free_quota_gb`。安装程序会以短超时
+静默执行同样的检测，失败不会影响安装。额度使用十进制 GB，与云计费一致；
+识别不完整时建议清空位置字段，不要保留半成品数据。
+
 ### 报告语言不符合预期
 
 `argus status` 会显示语言来源。设置 `general.language = "zh"` 或 `"en"` 可强制；

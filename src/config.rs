@@ -109,6 +109,73 @@ impl DeliveryMode {
     }
 }
 
+/// Monthly public-uplink accounting for Aliyun CDT-style free traffic.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UplinkConfig {
+    /// Master switch. When false, no uplink statistics, chart or alert is produced.
+    pub enabled: bool,
+    /// Quota warnings. Ignored when `enabled` is false or free_quota_gb is zero.
+    pub alert_enabled: bool,
+    /// Monthly free egress quota in decimal GB (Aliyun CDT uses 10^9 bytes).
+    /// 0 means "not configured"; the installer may fill 20 or 200 after
+    /// detecting the server region.
+    pub free_quota_gb: f64,
+    /// Percent-of-quota thresholds. Duplicates are ignored and values are sorted.
+    pub warning_thresholds: Vec<u64>,
+    /// Metadata written by `argus geo detect --write` (best effort).
+    pub public_ip: String,
+    pub country: String,
+    pub region: String,
+    pub city: String,
+    pub location_source: String,
+}
+
+impl Default for UplinkConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            alert_enabled: false,
+            free_quota_gb: 0.0,
+            warning_thresholds: vec![60, 80, 90, 100],
+            public_ip: String::new(),
+            country: String::new(),
+            region: String::new(),
+            city: String::new(),
+            location_source: String::new(),
+        }
+    }
+}
+
+impl UplinkConfig {
+    pub fn quota_bytes(&self) -> u64 {
+        if self.free_quota_gb <= 0.0 {
+            0
+        } else {
+            (self.free_quota_gb * 1_000_000_000.0).round() as u64
+        }
+    }
+
+    pub fn sorted_thresholds(&self) -> Vec<u64> {
+        let mut values: Vec<u64> = self
+            .warning_thresholds
+            .iter()
+            .copied()
+            .filter(|value| (1..=100).contains(value))
+            .collect();
+        values.sort_unstable();
+        values.dedup();
+        values
+    }
+
+    pub fn has_location(&self) -> bool {
+        !self.public_ip.is_empty()
+            || !self.country.is_empty()
+            || !self.region.is_empty()
+            || !self.city.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeliveryConfig {
@@ -159,6 +226,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub collect: CollectConfig,
     pub network: NetworkConfig,
+    pub uplink: UplinkConfig,
     pub delivery: DeliveryConfig,
     pub email: EmailConfig,
     pub kodo: KodoConfig,
@@ -175,6 +243,7 @@ impl Default for Config {
             storage: StorageConfig::default(),
             collect: CollectConfig::default(),
             network: NetworkConfig::default(),
+            uplink: UplinkConfig::default(),
             delivery: DeliveryConfig::default(),
             email: EmailConfig::default(),
             kodo: KodoConfig::default(),
@@ -953,6 +1022,20 @@ impl Config {
                 bail!("email.smtp_password is set while smtp_security = \"none\"; refusing to send credentials over an unencrypted connection");
             }
         }
+        if !self.uplink.free_quota_gb.is_finite()
+            || self.uplink.free_quota_gb < 0.0
+            || self.uplink.free_quota_gb > 1_000_000.0
+        {
+            bail!("uplink.free_quota_gb must be between 0 and 1000000");
+        }
+        if self.uplink.warning_thresholds.len() > 32 {
+            bail!("uplink.warning_thresholds must contain at most 32 values");
+        }
+        for value in &self.uplink.warning_thresholds {
+            if !(1..=100).contains(value) {
+                bail!("uplink.warning_thresholds values must be between 1 and 100");
+            }
+        }
         if !(16..=1024).contains(&self.delivery.auto_max_html_kb) {
             bail!("delivery.auto_max_html_kb must be between 16 and 1024");
         }
@@ -1172,49 +1255,56 @@ pub fn init_config(path: &Path, language: Language, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Update one dotted key while preserving comments and formatting.
-/// Values are parsed as TOML when possible, otherwise treated as a string.
-pub fn set_config_value(path: &Path, dotted_key: &str, raw_value: &str) -> Result<()> {
+/// Update multiple dotted keys atomically while preserving comments and
+/// formatting. Values are parsed as TOML when possible, otherwise treated as
+/// strings. The whole file is validated once before the atomic write, so a
+/// multi-field update cannot leave a partially valid configuration.
+pub fn set_config_values(path: &Path, values: &[(&str, &str)]) -> Result<()> {
     let text =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("invalid TOML in {}", path.display()))?;
 
-    let value = parse_toml_value(raw_value)?;
-    let parts: Vec<&str> = dotted_key.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() {
-        bail!("configuration key must not be empty");
-    }
-    let mut table = doc.as_table_mut();
-    for part in &parts[..parts.len() - 1] {
-        if !table.contains_key(part) {
-            table.insert(part, toml_edit::Item::Table(toml_edit::Table::new()));
+    for (dotted_key, raw_value) in values {
+        let value = parse_toml_value(raw_value)?;
+        let parts: Vec<&str> = dotted_key.split('.').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            bail!("configuration key must not be empty");
         }
-        table = table
-            .get_mut(part)
-            .and_then(|item| item.as_table_mut())
-            .with_context(|| format!("'{part}' in '{dotted_key}' is not a table"))?;
-    }
-    let leaf = parts[parts.len() - 1];
-    match table.get_mut(leaf).and_then(|item| item.as_value_mut()) {
-        Some(existing) => {
-            // Keep the key and its comment decoration, replace only the value.
-            *existing = value;
+        let mut table = doc.as_table_mut();
+        for part in &parts[..parts.len() - 1] {
+            if !table.contains_key(part) {
+                table.insert(part, toml_edit::Item::Table(toml_edit::Table::new()));
+            }
+            table = table
+                .get_mut(part)
+                .and_then(|item| item.as_table_mut())
+                .with_context(|| format!("'{part}' in '{dotted_key}' is not a table"))?;
         }
-        None => {
-            table.insert(leaf, toml_edit::Item::Value(value));
+        let leaf = parts[parts.len() - 1];
+        match table.get_mut(leaf).and_then(|item| item.as_value_mut()) {
+            Some(existing) => {
+                // Keep the key and its comment decoration, replace only the value.
+                *existing = value;
+            }
+            None => {
+                table.insert(leaf, toml_edit::Item::Value(value));
+            }
         }
     }
 
     let updated = doc.to_string();
-    let cfg = Config::from_toml(&updated).with_context(|| {
-        format!("refusing to write invalid configuration for key '{dotted_key}'")
-    })?;
-    let _ = cfg;
+    Config::from_toml(&updated).context("refusing to write invalid configuration after update")?;
     atomic_write_preserving_owner(path, updated.as_bytes(), 0o640)
         .with_context(|| format!("cannot update {}", path.display()))?;
     Ok(())
+}
+
+/// Update one dotted key while preserving comments and formatting.
+/// Values are parsed as TOML when possible, otherwise treated as a string.
+pub fn set_config_value(path: &Path, dotted_key: &str, raw_value: &str) -> Result<()> {
+    set_config_values(path, &[(dotted_key, raw_value)])
 }
 
 fn parse_toml_value(raw: &str) -> Result<toml_edit::Value> {
@@ -1337,6 +1427,8 @@ mod tests {
         assert_eq!(en.delivery.auto_max_html_kb, 90);
         assert_eq!(en.storage.summary_retention_days, 400);
         assert!(en.storage.auto_summary_retention);
+        assert!(!en.uplink.enabled);
+        assert!(!en.uplink.alert_enabled);
         assert!(TEMPLATE_EN.contains("Configuration file"));
         assert!(TEMPLATE_ZH.contains("配置文件"));
         assert!(!en.email.enabled);
@@ -1408,6 +1500,31 @@ mod tests {
         invalid.storage.sample_sync_secs = 1;
         assert!(invalid.validate().is_err());
         invalid.storage.sample_sync_secs = 3601;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn uplink_defaults_and_threshold_validation() {
+        let cfg = Config::default();
+        assert!(!cfg.uplink.enabled);
+        assert!(!cfg.uplink.alert_enabled);
+        assert_eq!(cfg.uplink.quota_bytes(), 0);
+        assert_eq!(cfg.uplink.sorted_thresholds(), vec![60, 80, 90, 100]);
+
+        let parsed = Config::from_toml(
+            "[uplink]\nfree_quota_gb = 20.0\nwarning_thresholds = [80, 60, 80]\n",
+        )
+        .expect("uplink config");
+        assert_eq!(parsed.uplink.quota_bytes(), 20_000_000_000);
+        assert_eq!(parsed.uplink.sorted_thresholds(), vec![60, 80]);
+
+        let mut invalid = Config::default();
+        invalid.uplink.warning_thresholds = vec![0];
+        assert!(invalid.validate().is_err());
+        invalid.uplink.warning_thresholds = vec![101];
+        assert!(invalid.validate().is_err());
+        invalid.uplink.warning_thresholds = vec![60];
+        invalid.uplink.free_quota_gb = -1.0;
         assert!(invalid.validate().is_err());
     }
 

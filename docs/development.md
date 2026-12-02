@@ -41,6 +41,8 @@ cargo test -- --nocapture
 | `src/summary.rs` | Sample-to-summary aggregation, hourly profile, alerts |
 | `src/storage.rs` | Daily files, summaries, reports, state, retention/quota |
 | `src/report/` | Periods, aggregation, charts, HTML, insights |
+| `src/uplink.rs` | Monthly uplink accounting, quota thresholds, chart series |
+| `src/geo.rs` | Best-effort install-time public IP/region detection |
 | `src/delivery/` | SMTP and Qiniu Kodo delivery |
 | `src/scheduler.rs` | Due-period logic, retries, summary refresh, cleanup |
 | `src/setup.rs` | Interactive configuration wizard |

@@ -217,6 +217,17 @@ else
     say "Keeping the existing configuration." "保留现有配置。"
 fi
 
+# Best-effort location discovery for the CDT free-traffic quota. It is silent,
+# time-bounded and never changes the installation result. A failed request
+# leaves the location fields empty and the quota at 0 for manual configuration.
+if command -v timeout >/dev/null 2>&1; then
+    timeout 8 /usr/local/bin/argus --config /etc/argus.conf geo detect --write \
+        >/dev/null 2>&1 || true
+else
+    /usr/local/bin/argus --config /etc/argus.conf geo detect --write \
+        >/dev/null 2>&1 || true
+fi
+
 # --- start ------------------------------------------------------------------
 say "Enabling and starting the argus service ..." "正在启用并启动 argus 服务 ..."
 systemctl enable argus >/dev/null 2>&1 || true

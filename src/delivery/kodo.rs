@@ -218,6 +218,7 @@ mod tests {
             daily: vec![],
             pressure: None,
             mem_detail: Default::default(),
+            uplink: None,
         }
     }
 

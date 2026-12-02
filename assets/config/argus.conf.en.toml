@@ -174,6 +174,34 @@ private_downlink_mbps = 0
 public_interfaces = []
 private_interfaces = []
 
+[uplink]
+# Monthly public outbound traffic accounting, designed for Aliyun CDT-style
+# free egress quotas. Default false; opt in when you need it. When disabled,
+# Argus does not account, chart or alert on uplink traffic at all.
+enabled = false
+
+# Quota warnings. Effective only when enabled = true, alert_enabled = true and
+# free_quota_gb > 0. Default false; enable together with `enabled`.
+alert_enabled = false
+
+# Free monthly egress quota in decimal GB (10^9 bytes). 0 means not configured.
+# The installer fills 20 for mainland China or 200 for overseas regions after
+# a best-effort lookup; set your own value to override it.
+free_quota_gb = 0.0
+
+# Warning thresholds as percent of the free quota. Multiple values are allowed;
+# duplicates are ignored and values are sorted.
+warning_thresholds = [60, 80, 90, 100]
+
+# Machine location metadata written by `argus geo detect --write`.
+# Leave empty to omit these rows from reports. The installer runs the lookup
+# silently and never blocks installation on failure.
+public_ip = ""
+country = ""
+region = ""
+city = ""
+location_source = ""
+
 [delivery]
 # Report delivery mode:
 # full = full HTML by email only (default; no Kodo required)

@@ -50,6 +50,22 @@ pub fn format_bytes(bytes: f64) -> String {
     }
 }
 
+/// Format bytes with decimal SI units (KB/MB/GB), matching cloud billing.
+pub fn format_si_bytes(bytes: f64) -> String {
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes.max(0.0);
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
 /// Format a byte-per-second rate.
 pub fn format_bps(bytes_per_sec: f64) -> String {
     format!("{}/s", format_bytes(bytes_per_sec))

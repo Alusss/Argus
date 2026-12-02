@@ -9,7 +9,8 @@ use plotters::style::register_font;
 use crate::config::Language;
 use crate::report::aggregate::ReportData;
 use crate::report::ReportKind;
-use crate::util::{format_bitrate, format_bytes};
+use crate::uplink::UplinkPoint;
+use crate::util::{format_bitrate, format_bytes, format_si_bytes};
 
 const FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 const WIDTH: u32 = 1200;
@@ -238,6 +239,23 @@ pub fn render_all(data: &ReportData, cfg: &crate::config::Config) -> Vec<Chart> 
                 png,
                 px_width: width,
             });
+        }
+
+        if let Some(uplink) = &data.uplink {
+            if !uplink.series.is_empty() {
+                if let Ok(png) = bar_chart(&uplink.series, (width, height)) {
+                    charts.push(Chart {
+                        key: "uplink",
+                        title: format!(
+                            "{} · {}",
+                            t(lang, "Uplink traffic", "上行流量"),
+                            uplink.granularity.label(lang)
+                        ),
+                        png,
+                        px_width: width,
+                    });
+                }
+            }
         }
 
         if !compact {
@@ -481,6 +499,58 @@ fn line_chart(
     encode_png(width, height, &buf)
 }
 
+fn bar_chart(points: &[UplinkPoint], size: (u32, u32)) -> Result<Vec<u8>> {
+    let (width, height) = size;
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max = points
+        .iter()
+        .map(|point| point.bytes as f64)
+        .fold(0.0f64, f64::max);
+    let max = nice_ceil((max * 1.12).max(1.0));
+    let n = points.len();
+    let x_max = n as f64;
+    let mut buf = vec![0u8; (width * height * 3) as usize];
+    {
+        let root = BitMapBackend::with_buffer(&mut buf, (width, height)).into_drawing_area();
+        root.fill(&BG)?;
+        let mut chart = ChartBuilder::on(&root)
+            .margin_left(12)
+            .margin_right(24)
+            .margin_top(20)
+            .margin_bottom(6)
+            .x_label_area_size(34)
+            .y_label_area_size(64)
+            .build_cartesian_2d(0f64..x_max, 0f64..max)?;
+        chart
+            .configure_mesh()
+            .x_labels(if height <= COMPACT_HEIGHT { 7 } else { 13 })
+            .y_labels(5)
+            .light_line_style(GRID)
+            .axis_style(TEXT)
+            .label_style(("sans-serif", 12).into_font().color(&MUTED))
+            .x_label_formatter(&|x| {
+                let index = (x.floor() as usize).min(n.saturating_sub(1));
+                points
+                    .get(index)
+                    .map(|point| point.label.clone())
+                    .unwrap_or_default()
+            })
+            .y_label_formatter(&|value| format_si_bytes(*value))
+            .draw()?;
+        for (index, point) in points.iter().enumerate() {
+            let left = index as f64 + 0.15;
+            let right = index as f64 + 0.85;
+            chart.draw_series(std::iter::once(Rectangle::new(
+                [(left, 0.0), (right, point.bytes as f64)],
+                PURPLE.filled(),
+            )))?;
+        }
+    }
+    encode_png(width, height, &buf)
+}
+
 fn disk_chart(data: &ReportData) -> Result<Vec<u8>> {
     let count = data.mounts.len().max(1);
     let height = (70 + count as u32 * 40).max(180);
@@ -657,6 +727,7 @@ mod tests {
             daily: vec![],
             pressure: None,
             mem_detail: Default::default(),
+            uplink: None,
         }
     }
 

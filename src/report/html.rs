@@ -9,7 +9,7 @@ use crate::report::aggregate::ReportData;
 use crate::report::charts::Chart;
 use crate::report::insights::{conclusion, overall_level, Insight, InsightLevel};
 use crate::report::ReportKind;
-use crate::util::{format_bitrate, format_bytes, format_duration, html_escape};
+use crate::util::{format_bitrate, format_bytes, format_duration, format_si_bytes, html_escape};
 
 /// BCP 47 language tag for the HTML `lang` attribute. Using the precise
 /// `zh-CN` (rather than bare `zh`) improves screen-reader pronunciation and
@@ -211,9 +211,39 @@ pub fn render(
             format_bytes(data.public.tx_total as f64)
         )
     };
+    let uplink_card = data
+        .uplink
+        .as_ref()
+        .map(|uplink| {
+            let value = if uplink.quota_bytes > 0 {
+                format!("{:.1}%", uplink.utilization_pct)
+            } else {
+                format_si_bytes(uplink.month_bytes as f64)
+            };
+            let sub = if uplink.quota_bytes > 0 {
+                format!(
+                    "{} / {}",
+                    format_si_bytes(uplink.month_bytes as f64),
+                    format_si_bytes(uplink.quota_bytes as f64)
+                )
+            } else {
+                format!(
+                    "{} {}",
+                    t(lang, "month-to-date", "月累计"),
+                    format_si_bytes(uplink.month_bytes as f64)
+                )
+            };
+            kpi(
+                t(lang, "Monthly uplink", "本月上行"),
+                &value,
+                &sub,
+                uplink.level().css_color(),
+            )
+        })
+        .unwrap_or_default();
     let _ = write!(
         html,
-        r#"<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px 10px -6px;"><tr>{}{}{}{}{}</tr></table>"#,
+        r#"<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px 10px -6px;"><tr>{}{}{}{}{}{}</tr></table>"#,
         kpi(
             t(lang, "CPU average", "CPU 平均"),
             &format!("{:.1}%", data.cpu.avg),
@@ -253,6 +283,7 @@ pub fn render(
             &traffic_sub,
             "#7c3aed"
         ),
+        uplink_card,
         kpi(
             t(lang, "Data coverage", "数据覆盖率"),
             &format!("{:.1}%", data.coverage_pct),
@@ -748,6 +779,136 @@ pub fn render(
         let _ = write!(html, "</div>");
     }
 
+    // Monthly uplink quota
+    if let Some(uplink) = &data.uplink {
+        let _ = write!(
+            html,
+            r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
+            t(lang, "Uplink traffic", "上行流量")
+        );
+        let quota_text = if uplink.quota_bytes > 0 {
+            format_si_bytes(uplink.quota_bytes as f64)
+        } else {
+            t(lang, "not configured", "未配置").to_string()
+        };
+        let remaining = if uplink.quota_bytes == 0 {
+            t(lang, "unknown", "未知").to_string()
+        } else if uplink.month_bytes <= uplink.quota_bytes {
+            format_si_bytes((uplink.quota_bytes - uplink.month_bytes) as f64)
+        } else {
+            format!(
+                "{} {}",
+                t(lang, "exceeded by", "超出"),
+                format_si_bytes((uplink.month_bytes - uplink.quota_bytes) as f64)
+            )
+        };
+        let utilization = if uplink.quota_bytes > 0 {
+            format!("{:.1}%", uplink.utilization_pct)
+        } else {
+            t(lang, "n/a", "无").to_string()
+        };
+        let rows = vec![
+            vec![
+                t(lang, "Report period total", "本周期累计").to_string(),
+                format_si_bytes(uplink.period_bytes as f64),
+            ],
+            vec![
+                format!(
+                    "{} {} → {}",
+                    t(lang, "Month-to-date from", "月累计起始"),
+                    uplink.month_start,
+                    uplink.cutoff
+                ),
+                format_si_bytes(uplink.month_bytes as f64),
+            ],
+            vec![
+                t(lang, "Free monthly quota", "每月免费额度").to_string(),
+                quota_text,
+            ],
+            vec![t(lang, "Remaining", "剩余").to_string(), remaining],
+            vec![
+                t(lang, "Utilization", "使用率").to_string(),
+                utilization.clone(),
+            ],
+            vec![
+                t(lang, "Chart granularity", "图表粒度").to_string(),
+                uplink.granularity.label(lang).to_string(),
+            ],
+        ];
+        let _ = write!(
+            html,
+            "{}",
+            table(&[t(lang, "Metric", "指标"), t(lang, "Value", "值")], &rows)
+        );
+        if uplink.quota_bytes > 0 {
+            let pct = uplink.utilization_pct.clamp(0.0, 100.0);
+            let mut markers = vec!["0%".to_string()];
+            for threshold in &uplink.thresholds {
+                markers.push(format!("{}%", threshold.pct));
+            }
+            if markers.last().map(String::as_str) != Some("100%") {
+                markers.push("100%".to_string());
+            }
+            let marker_html: Vec<String> = markers
+                .into_iter()
+                .map(|marker| format!("<span>{marker}</span>"))
+                .collect();
+            let _ = write!(
+                html,
+                r#"<div style="height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:14px 0 6px 0;">
+<div style="width:{pct:.1}%;height:100%;background:{color};"></div></div>
+<div style="font-size:11px;color:#64748b;display:flex;justify-content:space-between;">
+{markers}
+</div>"#,
+                pct = pct,
+                color = uplink.level().css_color(),
+                markers = marker_html.join("")
+            );
+        }
+        if !uplink.alert_enabled {
+            let _ = write!(
+                html,
+                r#"<div style="{MUTED}margin-top:8px;">{}</div>"#,
+                t(lang, "Quota alerts are disabled.", "流量预警已关闭。")
+            );
+        } else if uplink.quota_bytes == 0 {
+            let _ = write!(
+                html,
+                r#"<div style="{MUTED}margin-top:8px;">{}</div>"#,
+                t(
+                    lang,
+                    "Set uplink.free_quota_gb to enable quota warnings.",
+                    "设置 uplink.free_quota_gb 后可启用额度预警。"
+                )
+            );
+        } else {
+            let mut chips = Vec::new();
+            for threshold in &uplink.thresholds {
+                let color = if threshold.crossed {
+                    if threshold.pct >= 90 {
+                        "#dc2626"
+                    } else {
+                        "#d97706"
+                    }
+                } else {
+                    "#94a3b8"
+                };
+                chips.push(format!(
+                    r#"<span style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:{color};font-size:11px;font-weight:700;">{pct}%</span>"#,
+                    color = color,
+                    pct = threshold.pct
+                ));
+            }
+            let _ = write!(
+                html,
+                r#"<div style="margin-top:10px;font-size:12px;color:#475569;">{}: {}</div>"#,
+                t(lang, "Warning thresholds", "预警阈值"),
+                chips.join("")
+            );
+        }
+        let _ = write!(html, "</div>");
+    }
+
     // Alerts are only worth a section when a threshold was actually crossed;
     // an all-zero table adds noise to every routine report.
     let alerts_hit = [
@@ -827,7 +988,7 @@ pub fn render(
             r#"<div style="{CARD}"><div style="{H2}">{}</div>"#,
             t(lang, "System information", "系统信息")
         );
-        let system_rows = vec![
+        let mut system_rows = vec![
             vec![
                 t(lang, "Hostname", "主机名").to_string(),
                 data.hostname.clone(),
@@ -881,6 +1042,36 @@ pub fn render(
                 },
             ],
         ];
+        if cfg.uplink.has_location() {
+            let mut location = Vec::new();
+            if !cfg.uplink.country.is_empty() {
+                location.push(cfg.uplink.country.clone());
+            }
+            if !cfg.uplink.region.is_empty() {
+                location.push(cfg.uplink.region.clone());
+            }
+            if !cfg.uplink.city.is_empty() {
+                location.push(cfg.uplink.city.clone());
+            }
+            if !location.is_empty() {
+                system_rows.push(vec![
+                    t(lang, "Location", "位置").to_string(),
+                    location.join(" / "),
+                ]);
+            }
+            if !cfg.uplink.public_ip.is_empty() {
+                system_rows.push(vec![
+                    t(lang, "Public IP", "公网 IP").to_string(),
+                    cfg.uplink.public_ip.clone(),
+                ]);
+            }
+            if !cfg.uplink.location_source.is_empty() {
+                system_rows.push(vec![
+                    t(lang, "Location source", "位置来源").to_string(),
+                    cfg.uplink.location_source.clone(),
+                ]);
+            }
+        }
         let _ = write!(
             html,
             "{}",
@@ -1099,6 +1290,22 @@ pub fn render_text(data: &ReportData, cfg: &crate::config::Config) -> String {
         t(lang, "Public traffic", "公网流量"),
         format_bytes(data.total_public_bytes() as f64)
     );
+    if let Some(uplink) = &data.uplink {
+        let _ = writeln!(
+            out,
+            "{}: {} ({}: {}, {}: {})",
+            t(lang, "Uplink traffic", "上行流量"),
+            format_si_bytes(uplink.period_bytes as f64),
+            t(lang, "month-to-date", "月累计"),
+            format_si_bytes(uplink.month_bytes as f64),
+            t(lang, "free quota", "免费额度"),
+            if uplink.quota_bytes > 0 {
+                format_si_bytes(uplink.quota_bytes as f64)
+            } else {
+                t(lang, "not configured", "未配置").to_string()
+            }
+        );
+    }
     let _ = writeln!(
         out,
         "{}: {:.1}%",
@@ -1139,6 +1346,7 @@ mod tests {
     use crate::summary::{
         CpuBreakdown, IfaceSummary, LoadSummary, MetricSummary, MountSummary, Peaks, TrafficSummary,
     };
+    use crate::uplink::{Granularity, UplinkPoint, UplinkReport, UplinkThreshold};
     use chrono::NaiveDate;
 
     fn data() -> ReportData {
@@ -1233,6 +1441,7 @@ mod tests {
             daily: vec![],
             pressure: None,
             mem_detail: Default::default(),
+            uplink: None,
         }
     }
 
@@ -1278,6 +1487,48 @@ mod tests {
         let html = render(&d, &[], Embed::Cid, &cfg);
         assert!(html.contains("3.00 Mbps / 3.00 Mbps"), "{html}");
         assert!(html.contains("1.50 Mbps / 3.00 Mbps"), "{html}");
+    }
+
+    #[test]
+    fn uplink_section_renders_quota_and_thresholds() {
+        let mut d = data();
+        d.uplink = Some(UplinkReport {
+            period_bytes: 120_000_000,
+            month_bytes: 17_000_000_000,
+            quota_bytes: 20_000_000_000,
+            month_start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            cutoff: "2026-12-03 12:00".into(),
+            utilization_pct: 85.0,
+            alert_enabled: true,
+            thresholds: vec![
+                UplinkThreshold {
+                    pct: 60,
+                    crossed: true,
+                },
+                UplinkThreshold {
+                    pct: 80,
+                    crossed: true,
+                },
+                UplinkThreshold {
+                    pct: 90,
+                    crossed: false,
+                },
+                UplinkThreshold {
+                    pct: 100,
+                    crossed: false,
+                },
+            ],
+            series: vec![UplinkPoint {
+                label: "12-01".into(),
+                bytes: 120_000_000,
+            }],
+            granularity: Granularity::Day,
+        });
+        let html = render(&d, &[], Embed::Cid, &crate::config::Config::default());
+        assert!(html.contains("Uplink traffic"));
+        assert!(html.contains("Monthly uplink"));
+        assert!(html.contains("85.0%"));
+        assert!(html.contains("Warning thresholds"));
     }
 
     #[test]

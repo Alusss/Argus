@@ -2,7 +2,7 @@
 
 use crate::config::{Config, Language};
 use crate::report::aggregate::ReportData;
-use crate::util::{format_bytes, format_duration, format_pct};
+use crate::util::{format_bytes, format_duration, format_pct, format_si_bytes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InsightLevel {
@@ -283,6 +283,53 @@ pub fn analyze(data: &ReportData, cfg: &Config) -> Vec<Insight> {
         });
     }
 
+    // Monthly uplink quota
+    if let Some(uplink) = &data.uplink {
+        let level = match uplink.level() {
+            crate::uplink::UplinkLevel::Good => InsightLevel::Good,
+            crate::uplink::UplinkLevel::Info => InsightLevel::Info,
+            crate::uplink::UplinkLevel::Warning => InsightLevel::Warn,
+            crate::uplink::UplinkLevel::Critical => InsightLevel::Critical,
+        };
+        let detail = if uplink.quota_bytes == 0 {
+            match lang {
+                Language::En => format!(
+                    "This month used {} of uplink traffic. No free quota is configured; set uplink.free_quota_gb to enable warnings.",
+                    format_si_bytes(uplink.month_bytes as f64)
+                ),
+                Language::Zh => format!(
+                    "本月已使用上行流量 {}。尚未配置免费额度；设置 uplink.free_quota_gb 后可启用预警。",
+                    format_si_bytes(uplink.month_bytes as f64)
+                ),
+            }
+        } else {
+            let remaining = uplink.quota_bytes.saturating_sub(uplink.month_bytes);
+            match lang {
+                Language::En => format!(
+                    "This month used {} of {} ({:.1}%), {} remaining. Period traffic {}.",
+                    format_si_bytes(uplink.month_bytes as f64),
+                    format_si_bytes(uplink.quota_bytes as f64),
+                    uplink.utilization_pct,
+                    format_si_bytes(remaining as f64),
+                    format_si_bytes(uplink.period_bytes as f64)
+                ),
+                Language::Zh => format!(
+                    "本月已使用上行流量 {} / {}（{:.1}%），剩余 {}。本周期流量 {}。",
+                    format_si_bytes(uplink.month_bytes as f64),
+                    format_si_bytes(uplink.quota_bytes as f64),
+                    uplink.utilization_pct,
+                    format_si_bytes(remaining as f64),
+                    format_si_bytes(uplink.period_bytes as f64)
+                ),
+            }
+        };
+        out.push(Insight {
+            level,
+            title: t(lang, "Uplink quota", "上行流量额度").to_string(),
+            detail,
+        });
+    }
+
     // Coverage
     if data.coverage_pct < 99.0 {
         let level = if data.coverage_pct < 80.0 {
@@ -495,6 +542,7 @@ mod tests {
             daily: vec![],
             pressure: None,
             mem_detail: Default::default(),
+            uplink: None,
         }
     }
 

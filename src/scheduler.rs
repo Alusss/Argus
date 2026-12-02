@@ -17,6 +17,7 @@ use crate::report::{Period, ReportKind};
 use crate::sample::Sample;
 use crate::storage::{self, Store};
 use crate::summary::{summarize_day, summarize_window, DailySummary};
+use crate::uplink;
 use crate::util::sanitize_key_segment;
 
 /// Result of generating and delivering one report.
@@ -116,7 +117,7 @@ pub fn generate_report(
     now: DateTime<Tz>,
     send_email: bool,
 ) -> Result<ReportOutcome> {
-    let data = if kind == ReportKind::Hourly {
+    let mut data = if kind == ReportKind::Hourly {
         let samples = samples_for_period(store, &period)?;
         if samples.is_empty() {
             return Err(anyhow::Error::new(NoSamples {
@@ -140,6 +141,7 @@ pub fn generate_report(
         }
         aggregate::build(cfg, kind, period.clone(), days, now)
     };
+    uplink::enrich(cfg, store, &mut data, &period, now)?;
     let charts = charts::render_all(&data, cfg);
 
     // The hosted copy is always self-contained.
