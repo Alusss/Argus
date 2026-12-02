@@ -19,7 +19,7 @@ RAW_BASE="${ARGUS_RAW_BASE:-https://ghproxy.net/https://raw.githubusercontent.co
 # value published here. When install.sh changes, update this value in the same
 # commit. Override with ARGUS_INSTALLER_SHA256 only if you fetched install.sh
 # from an official source and verified it yourself.
-INSTALLER_SHA256="${ARGUS_INSTALLER_SHA256:-e081bd42d07d53c95285f425ea8adc520065b3644e8bedc9f7e60795d8f9f6e0}"
+INSTALLER_SHA256="${ARGUS_INSTALLER_SHA256:-f8ccd8673686c6185ee4f9e30fc6a37de56343697190a0df084dd3ce06770cd9}"
 
 say() {
     if [ "${ARGUS_LANG:-}" = "zh" ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi

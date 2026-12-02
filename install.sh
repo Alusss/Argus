@@ -10,7 +10,10 @@ VERSION="${ARGUS_VERSION:-}"
 UI_LANG="${ARGUS_LANG:-}"
 INTERACTIVE=0
 TTY=""
-if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+# A readable /dev/tty node does not guarantee a controlling terminal (for
+# example, `ssh host 'bash install.sh'`). Probe by actually opening it; if
+# that fails, stay non-interactive instead of aborting under `set -e`.
+if (exec 3<>/dev/tty) 2>/dev/null; then
     TTY=/dev/tty
     INTERACTIVE=1
 fi
