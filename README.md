@@ -265,6 +265,9 @@ warning_thresholds = [60, 80, 90, 100]
   the report's system information only when present.
 - Limits are decimal GB (10^9 bytes), matching cloud billing. The monthly total
   starts at local midnight on the first day of the cutoff month.
+- Counting is interface-level, like the rest of Argus. On a cloud VM whose
+  public and VPC traffic share one NIC, the counter can include private traffic;
+  use the result as a conservative quota warning, not an EIP billing statement.
 
 ### Email
 

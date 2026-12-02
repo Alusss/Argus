@@ -47,7 +47,10 @@ fn get_text(url: &str) -> Option<String> {
 
 fn country_code(value: &str) -> String {
     let value = value.trim();
-    if value.len() == 2 && value.chars().all(|c| c.is_ascii_alphabetic()) {
+    if value.len() == 2
+        && value.chars().all(|c| c.is_ascii_alphabetic())
+        && !value.eq_ignore_ascii_case("xx")
+    {
         value.to_ascii_uppercase()
     } else {
         String::new()
@@ -179,5 +182,6 @@ mod tests {
         assert!(from_ipinfo("{}").is_none());
         assert!(from_cloudflare("not a trace").is_none());
         assert!(from_identme("{}").is_none());
+        assert!(from_cloudflare("ip=198.51.100.9\nloc=XX\n").is_none());
     }
 }

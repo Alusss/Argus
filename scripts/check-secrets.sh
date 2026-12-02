@@ -65,7 +65,7 @@ check "known API key prefix" '(ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|sk_[A-Za
 # Concrete IPv4 addresses (exclude common documentation/loopback ranges).
 check "hard-coded IPv4 address" \
     '([0-9]{1,3}\.){3}[0-9]{1,3}' \
-    "grep -vE '0\\.0\\.0\\.0|127\\.0\\.0\\.1|255\\.255\\.255\\.255|10\\.0\\.0\\.1|192\\.168\\.|vX\\.Y\\.Z|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+[0-9]'"
+    "grep -vE '0\\.0\\.0\\.0|127\\.0\\.0\\.1|255\\.255\\.255\\.255|10\\.0\\.0\\.1|192\\.168\\.|203\\.0\\.113\\.|198\\.51\\.100\\.|192\\.0\\.2\\.|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+[0-9]'"
 
 # Real-looking email addresses outside the reserved example domains.
 check "non-placeholder email address" \

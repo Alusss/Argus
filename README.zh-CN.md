@@ -234,6 +234,8 @@ warning_thresholds = [60, 80, 90, 100]
   `argus geo detect --write` 或安装程序写入；存在时才显示在报告系统信息中。
 - 额度单位为十进制 GB（10^9 字节），与云计费一致；月累计从截止月份本地时间
   月初开始。
+- 与 Argus 其他网络指标一样按网卡统计。云主机若公网与 VPC 流量共用一张网卡，
+  计数可能包含内网流量；请把它当作保守的额度预警，而不是 EIP 账单级统计。
 
 ### 邮件
 
@@ -358,6 +360,7 @@ argus summary [--all]         生成每日汇总
 argus report --kind daily     立即生成报告
 argus test-email [--to ADDR]  发送测试邮件
 argus status [--json]         查看存储、计划与发送记录
+argus geo detect [--write]    识别公网 IP/位置，可选写入配置
 argus version                 打印版本
 ```
 

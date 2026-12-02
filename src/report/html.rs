@@ -403,12 +403,12 @@ pub fn render(
             },
             _ => match lang {
                 Language::En => format!(
-                    "Window {} · daily values · coverage {:.1}%",
+                    "Window {} · period values · coverage {:.1}%",
                     data.period.range_text(&tz),
                     data.coverage_pct
                 ),
                 Language::Zh => format!(
-                    "窗口 {} · 逐日数值 · 覆盖率 {:.1}%",
+                    "窗口 {} · 周期数值 · 覆盖率 {:.1}%",
                     data.period.range_text(&tz),
                     data.coverage_pct
                 ),
