@@ -99,6 +99,9 @@ credential.
 3. Commit with `type(scope): summary`.
 4. Tag `vX.Y.Z` and push the commit and tag.
 5. The `Release` workflow builds x86_64/aarch64 musl archives and `SHA256SUMS`.
+   Archives use user-facing names such as `x86_64-linux-musl`; the internal
+   Rust target remains `x86_64-unknown-linux-musl` (the `unknown` vendor field
+   is omitted from the download name). 32-bit x86 is intentionally not built.
 6. Verify the release assets and install on a test host before announcing.
 
 The CI workflow runs formatting, Clippy and the full test suite on pushes and

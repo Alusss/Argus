@@ -49,7 +49,10 @@ jobs:
             exit 1
           fi
           TARGET="${{ matrix.target }}"
-          NAME="argus-$VERSION-$TARGET"
+          # User-facing archive name omits Rust's empty vendor field:
+          # x86_64-unknown-linux-musl -> x86_64-linux-musl.
+          PKG_TARGET="${TARGET/-unknown/}"
+          NAME="argus-$VERSION-$PKG_TARGET"
           mkdir -p "dist/$NAME/config"
           cp "target/$TARGET/release/argus" "dist/$NAME/"
           cp packaging/argus.service "dist/$NAME/"

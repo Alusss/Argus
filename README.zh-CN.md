@@ -4,7 +4,8 @@
 
 Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它从 `/proc` 和 `/sys`
 采集 CPU、内存、磁盘、网络与系统健康指标，保存紧凑的每日汇总，绘制图表，并通过
-邮件发送中英双语 HTML 报告。报告也可以上传到七牛云 Kodo，以链接形式发送。
+邮件发送中英双语 HTML 报告。报告也可以上传到七牛云 Kodo，以链接形式发送；
+`auto` 模式会根据 HTML 体积自动选择完整邮件或链接投递。
 
 [English](README.md)
 
@@ -22,7 +23,8 @@ Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它�
 - **生产级指标。** 除 CPU、内存、磁盘与流量外，还包含各核心 CPU 峰值、PSI
   停顿、可用内存/缓存/脏页、inode 使用率、磁盘利用率/延迟、网卡错误与丢包。
 - **八种报告周期。** 时报、日报、周报、半月报、月报、季报、半年报、年报，均可独立开关。
-- **邮件优先。** 完整 HTML 邮件内嵌图表；可选上传七牛云 Kodo 后改为精简链接邮件。
+- **邮件优先、智能投递。** 完整 HTML 邮件内嵌图表；可选七牛云 Kodo；`auto`
+  模式对大报告使用链接，Kodo 不可用时回退为完整邮件 + HTML 附件。
 - **面向小服务器。** 适用于 Debian、Ubuntu、CentOS/RHEL、Rocky、AlmaLinux 等
   使用 systemd 的发行版，支持 x86_64 与 aarch64。
 
@@ -30,7 +32,8 @@ Argus 是一个单文件、自托管的 Linux 服务器监控守护进程。它�
 
 - Linux，提供 `/proc` 与 `/sys`（任何现代发行版）。
 - 使用随附的服务单元时需要 systemd。
-- 64 位 x86_64 或 aarch64。
+- 64 位 x86_64 或 aarch64。不提供 32 位 x86：现代 systemd 发行版与监控负载
+  已以 64 位为主，单独维护签名的 32 位产物只会增加风险，没有实际收益。
 - 安装需要 root 权限。守护进程以 root 运行以便读取全部指标；systemd 单元已附加
   安全加固。
 
@@ -77,8 +80,8 @@ sha256sum -c SHA256SUMS --ignore-missing
 #     --certificate <archive>.tar.gz.pem \
 #     --certificate-identity-regexp 'https://github.com/Alusss/Argus/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
-cd argus-<version>-x86_64-unknown-linux-musl
+tar -xzf argus-<version>-x86_64-linux-musl.tar.gz
+cd argus-<version>-x86_64-linux-musl
 sudo install -m 0755 argus /usr/local/bin/argus
 sudo install -m 0644 argus.service /etc/systemd/system/argus.service
 sudo systemctl daemon-reload

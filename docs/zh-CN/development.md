@@ -91,6 +91,9 @@ cargo test -- --nocapture
 3. 使用 `type(scope): 摘要` 提交。
 4. 打 `vX.Y.Z` tag，推送提交与 tag。
 5. `Release` 工作流构建 x86_64/aarch64 musl 归档与 `SHA256SUMS`。
+   下载归档使用 `x86_64-linux-musl` 这类面向用户的名称；内部 Rust target 仍是
+   `x86_64-unknown-linux-musl`，只是省略了空的 vendor 字段 `unknown`。
+   不构建 32 位 x86。
 6. 校验 Release 资产，并在测试主机完成安装验证。
 
 CI 在 push 与 PR 上执行格式、Clippy 与完整测试；失败时以注解输出失败用例。

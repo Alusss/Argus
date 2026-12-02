@@ -74,8 +74,8 @@ say "Mirror:     $MIRROR" "镜像：$MIRROR"
 
 # --- platform detection -----------------------------------------------------
 case "$(uname -m)" in
-    x86_64|amd64) TARGET="x86_64-unknown-linux-musl" ;;
-    aarch64|arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    x86_64|amd64) TARGET="x86_64-linux-musl" ;;
+    aarch64|arm64) TARGET="aarch64-linux-musl" ;;
     *) die "Unsupported architecture: $(uname -m)" "不支持的架构：$(uname -m)" ;;
 esac
 say "Architecture: $TARGET" "架构：$TARGET"

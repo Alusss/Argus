@@ -5,7 +5,8 @@
 Argus is a single-binary, self-hosted monitoring daemon for Linux servers. It samples
 CPU, memory, disks, network and system health from `/proc` and `/sys`, stores compact
 daily summaries, renders charts, and delivers bilingual HTML reports by email. Reports
-can also be uploaded to Qiniu Kodo and delivered as a link.
+can also be uploaded to Qiniu Kodo and delivered as a link; `auto` mode chooses full
+email or link delivery based on the HTML size.
 
 [中文文档](README.zh-CN.md)
 
@@ -26,8 +27,9 @@ Project documentation: [architecture](docs/architecture.md) ·
   network errors/drops, alongside CPU, memory, disk and traffic.
 - **Eight report periods.** Hourly, daily, weekly, semi-monthly, monthly,
   quarterly, semi-annual and annual reports, each independently scheduled.
-- **Email first.** Full HTML email with inline charts. Optional Qiniu Kodo upload
-  switches the email to a compact link.
+- **Email first, smart delivery.** Full HTML email with inline charts. Optional
+  Qiniu Kodo upload; `auto` mode uses a link for large reports and falls back to a
+  full email plus HTML attachment when upload is unavailable.
 - **Designed for small servers.** Works on Debian, Ubuntu, CentOS/RHEL, Rocky,
   AlmaLinux and other systemd distributions on x86_64 and aarch64.
 
@@ -35,7 +37,9 @@ Project documentation: [architecture](docs/architecture.md) ·
 
 - Linux with `/proc` and `/sys` (any modern distribution).
 - systemd for the provided service unit.
-- 64-bit x86_64 or aarch64.
+- 64-bit x86_64 or aarch64. 32-bit x86 is intentionally not built: modern
+  systemd distributions and monitoring workloads are 64-bit, and a separate
+  signed artifact would add maintenance risk without practical benefit.
 - Root access for installation. The daemon runs as root so it can read all metrics;
   the systemd unit applies additional hardening.
 
@@ -84,8 +88,8 @@ sha256sum -c SHA256SUMS --ignore-missing
 #     --certificate <archive>.tar.gz.pem \
 #     --certificate-identity-regexp 'https://github.com/Alusss/Argus/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-tar -xzf argus-<version>-x86_64-unknown-linux-musl.tar.gz
-cd argus-<version>-x86_64-unknown-linux-musl
+tar -xzf argus-<version>-x86_64-linux-musl.tar.gz
+cd argus-<version>-x86_64-linux-musl
 sudo install -m 0755 argus /usr/local/bin/argus
 sudo install -m 0644 argus.service /etc/systemd/system/argus.service
 sudo systemctl daemon-reload
