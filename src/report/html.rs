@@ -655,6 +655,35 @@ pub fn render(
                 &rows
             )
         );
+        let down_cap = cfg.network.public_cap_down_bps();
+        let up_cap = cfg.network.public_cap_up_bps();
+        if down_cap.is_some() || up_cap.is_some() {
+            let mut parts = Vec::new();
+            if let Some(cap) = down_cap {
+                parts.push(format!(
+                    "{} {:.1}% ({} / {})",
+                    t(lang, "down", "下行"),
+                    data.public.rx_peak / cap * 100.0,
+                    format_bitrate(data.public.rx_peak * 8.0),
+                    format_bitrate(cap)
+                ));
+            }
+            if let Some(cap) = up_cap {
+                parts.push(format!(
+                    "{} {:.1}% ({} / {})",
+                    t(lang, "up", "上行"),
+                    data.public.tx_peak / cap * 100.0,
+                    format_bitrate(data.public.tx_peak * 8.0),
+                    format_bitrate(cap)
+                ));
+            }
+            let _ = write!(
+                html,
+                r#"<div style="{MUTED}margin-top:8px;">{}: {}</div>"#,
+                t(lang, "Peak vs public bandwidth", "峰值占公网带宽"),
+                parts.join(" · ")
+            );
+        }
         let _ = write!(html, "</div>");
     }
 
